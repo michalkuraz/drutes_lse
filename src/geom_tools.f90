@@ -28,11 +28,11 @@ contains
 
     ! Double loop over all element pairs (i, j)
     do i = 1_ikind, nel
-       e1 = elems%data(i,:)          ! nodes of element i
+       e1 = elems%data(i,:3)         ! triangle nodes of element i
 
        do j = 1_ikind, nel
           if (i == j) cycle          ! skip self
-          e2 = elems%data(j,:)       ! nodes of element j
+          e2 = elems%data(j,:3)      ! triangle nodes of element j
 
           ! Count how many nodes are shared between element i and j
           shared = 0_ikind

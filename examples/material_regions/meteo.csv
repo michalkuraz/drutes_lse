@@ -1,0 +1,5 @@
+time_days,rainfall_mm_day,Tmax,Tmin,wind,RHmax,RHmin,soilcontent
+1,24,-5,-5,0,100,100,0.32
+2,0,4,4,0,100,100,0.32
+3,24,4,4,0,100,100,0.32
+4,0,25,15,2,80,40,0.32

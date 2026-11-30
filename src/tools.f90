@@ -13,36 +13,36 @@ contains
     type(elements_str), intent(inout) :: elems
     type(nodes_str),    intent(in)    :: nodes_loc
 
-    integer(kind=ikind) :: nel
-    integer(kind=ikind) :: i, j, k, shared
-    integer(kind=ikind) :: e1(3), e2(3)
+    integer(kind=ikind) :: el, side, edge, candidate, first, last, other, other_side
+    integer(kind=ikind), allocatable :: head(:), next_edge(:), end_node(:)
 
-    nel = elems%kolik
-    if (nel <= 0_ikind) return
-
-    if (.not. allocated(elems%neighbours)) then
-      allocate(elems%neighbours(nel,3))
-    end if
-    elems%neighbours = 0_ikind
-
-    do i = 1_ikind, nel
-      e1 = elems%data(i,:)
-      do j = 1_ikind, nel
-        if (i == j) cycle
-        e2 = elems%data(j,:)
-
-        shared = 0_ikind
-        do k = 1_ikind, 3_ikind
-          if (any(e2 == e1(k))) shared = shared + 1_ikind
+    ! Index an undirected edge by its smaller node ID, then match its other end.
+    ! A triangle has at most one neighbour across each of its three sides.
+    allocate(head(nodes_loc%kolik), next_edge(3*elems%kolik), end_node(3*elems%kolik))
+    head = 0
+    elems%neighbours = 0
+    do el = 1, elems%kolik
+      do side = 1, 3
+        first = elems%data(el,side)
+        last = elems%data(el,mod(side,3_ikind)+1)
+        edge = 3*(el-1) + side
+        end_node(edge) = max(first,last)
+        first = min(first,last)
+        candidate = head(first)
+        do while (candidate > 0)
+          if (end_node(candidate) == end_node(edge)) exit
+          candidate = next_edge(candidate)
         end do
-
-        if (shared >= 2_ikind) then
-          do k = 1_ikind, 3_ikind
-            if (elems%neighbours(i,k) == 0_ikind) then
-              elems%neighbours(i,k) = j
-              exit
-            end if
-          end do
+        if (candidate == 0) then
+          next_edge(edge) = head(first)
+          head(first) = edge
+        else
+          other = (candidate-1)/3 + 1
+          other_side = mod(candidate-1,3_ikind) + 1
+          if (elems%neighbours(other,other_side) /= 0) error stop 'Nonmanifold mesh edge'
+          if (count(elems%neighbours(el,:) == other) /= 0) error stop 'Duplicate mesh triangle'
+          elems%neighbours(el,side) = other
+          elems%neighbours(other,other_side) = el
         end if
       end do
     end do
@@ -84,6 +84,7 @@ contains
       b  = nodes%data(n2,:)
       c  = nodes%data(n3,:)
       elements%area(i) = area_triangle(a,b,c)
+      if (elements%area(i) <= 0.0_rkind) error stop 'Degenerate mesh triangle'
       total_area       = total_area + elements%area(i)
     end do
 
@@ -94,7 +95,7 @@ contains
   pure function area_triangle(a,b,c) result(area)
     real(kind=rkind), intent(in) :: a(2), b(2), c(2)
     real(kind=rkind) :: area
-    area = 0.5_rkind * abs(a(1)*(b(2)-c(2)) + b(1)*(c(2)-a(2)) + c(1)*(a(2)-b(2)))
+    area = 0.5_rkind * abs((b(1)-a(1))*(c(2)-a(2)) - (b(2)-a(2))*(c(1)-a(1)))
   end function area_triangle
 
 
@@ -136,8 +137,8 @@ contains
     integer(kind=ikind), dimension(3) :: neighnds, elnds
     integer(kind=ikind) :: pos, i, j
 
-    elnds    = elements%data(el,:)
-    neighnds = elements%data(nd,:)
+    elnds    = elements%data(el,:3)
+    neighnds = elements%data(nd,:3)
 
     pts = 0_ikind
     pos = 0
@@ -179,8 +180,8 @@ contains
     integer(kind=ikind), intent(in) :: el
     real(kind=rkind), dimension(2) :: xy
 
-    xy(1) = avg(nodes%data(elements%data(el,:),1))
-    xy(2) = avg(nodes%data(elements%data(el,:),2))
+    xy(1) = avg(nodes%data(elements%data(el,:3),1))
+    xy(2) = avg(nodes%data(elements%data(el,:3),2))
   end function getcenter
 
 
@@ -225,13 +226,9 @@ contains
       ny = uz1 * vx  - ux  * vz1
       nz = ux  * vy  - uy  * vx
 
-      if (abs(nz) > 1.0e-12_rkind) then
-        dzdx = -nx / nz
-        dzdy = -ny / nz
-        elements%slope(i) = sqrt(dzdx*dzdx + dzdy*dzdy)
-      else
-        elements%slope(i) = 0.0_rkind
-      end if
+      dzdx = -nx / nz
+      dzdy = -ny / nz
+      elements%slope(i) = sqrt(dzdx*dzdx + dzdy*dzdy)
     end do
   end subroutine compute_element_slopes
 

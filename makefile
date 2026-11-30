@@ -6,9 +6,13 @@ FFLAGS = -fimplicit-none  -fcoarray=single -fbounds-check -fbacktrace -g -g3 -fd
 FFLAGS += -Werror=line-truncation
 
 OBJS = typy.o smartarray.o globals.o core_tools.o debug_tools.o readtools.o printtools.o tools.o \
-     hydrofnc.o hydrotools.o routing.o solver.o hydroprint.o main.o
+     model_config.o material_config.o hydrofnc.o gmsh_mesh.o hydrotools.o routing_revised.o solver_revised.o hydroprint.o \
+     terrain_dem.o nour_revised.o
 
 TARGET = nour_model
+ifeq ($(OS),Windows_NT)
+TARGET := $(TARGET).exe
+endif
 
 all: $(TARGET)
 
@@ -41,32 +45,45 @@ printtools.o: src/printtools.f90 typy.o globals.o core_tools.o debug_tools.o
 tools.o: src/tools.f90 typy.o globals.o 
 	$(FC) $(FFLAGS) -c src/tools.f90
 
-hydrotools.o: src/hydrotools.f90 typy.o globals.o tools.o readtools.o
+gmsh_mesh.o: src/gmsh_mesh.f90 typy.o globals.o
+	$(FC) $(FFLAGS) -c src/gmsh_mesh.f90
+
+hydrotools.o: src/hydrotools.f90 typy.o globals.o tools.o readtools.o hydrofnc.o gmsh_mesh.o
 	$(FC) $(FFLAGS) -c src/hydrotools.f90
 
 hydrofnc.o: src/hydrofnc.f90 typy.o globals.o 
 	$(FC) $(FFLAGS) -c src/hydrofnc.f90
 
+material_config.o: src/material_config.f90 typy.o globals.o readtools.o
+	$(FC) $(FFLAGS) -c src/material_config.f90
 
-routing.o: src/routing.f90 typy.o globals.o hydrotools.o hydrofnc.o tools.o
-	$(FC) $(FFLAGS) -c src/routing.f90
+model_config.o: src/model_config.f90 typy.o readtools.o
+	$(FC) $(FFLAGS) -c src/model_config.f90
 
-solver.o: src/solver.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing.o
-	$(FC) $(FFLAGS) -c src/solver.f90
+routing_revised.o: src/routing_revised.f90 typy.o globals.o hydrotools.o hydrofnc.o tools.o readtools.o
+	$(FC) $(FFLAGS) -c src/routing_revised.f90
 
-hydroprint.o: src/hydroprint.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing.o solver.o
+solver_revised.o: src/solver_revised.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing_revised.o
+	$(FC) $(FFLAGS) -c src/solver_revised.f90
+
+hydroprint.o: src/hydroprint.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing_revised.o solver_revised.o
 	$(FC) $(FFLAGS) -c src/hydroprint.f90
 
-main.o: src/main.f90 typy.o globals.o tools.o  hydrofnc.o routing.o hydrotools.o hydroprint.o solver.o
-	$(FC) $(FFLAGS) -c src/main.f90
+terrain_dem.o: src/terrain_dem.f90 typy.o globals.o readtools.o
+	$(FC) $(FFLAGS) -c src/terrain_dem.f90
+
+nour_revised.o: src/nour_revised.f90 typy.o globals.o tools.o hydrofnc.o routing_revised.o hydrotools.o hydroprint.o solver_revised.o material_config.o model_config.o terrain_dem.o
+	$(FC) $(FFLAGS) -c src/nour_revised.f90
 
 clean:
+ifeq ($(OS),Windows_NT)
+	cmd /c del /Q *.o *.mod $(TARGET)
+else
 	rm -f *.o *.mod $(TARGET)
-	# on pure Windows/PowerShell, you can use instead:
-	# del /Q *.o *.mod $(TARGET).exe 2>nul || true
+endif
 
 .PHONY: all clean run
 
 run: $(TARGET)
-	@echo "Running $(TARGET) with ARGS='$(ARGS)'..."
-	@./$(TARGET) $(ARGS)
+	@echo "Running $(TARGET)..."
+	@./$(TARGET)

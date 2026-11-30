@@ -22,6 +22,7 @@ module readtools
   public :: fileread
   private :: read_int, read_int_std, read_int_array, read_real,  read_real_array, read_char, read_char_array
   public :: comment, reverse_comment
+  public :: next_conf_record, require_conf_record, conf_error
 !  public :: readbcvals
 !  public :: set_tensor
   public :: read_sep
@@ -41,6 +42,63 @@ module readtools
   end interface fileread
 
 contains
+
+  ! DRUtES configuration records are positional, with blank and # comment lines.
+  subroutine next_conf_record(unit, line, line_number, status)
+    use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
+    integer, intent(in) :: unit
+    character(len=*), intent(out) :: line
+    integer, intent(inout) :: line_number
+    integer, intent(out) :: status
+    integer :: first, last
+    character(len=*), parameter :: whitespace = ' '//achar(9)
+
+    do
+      read(unit, '(A)', advance='no', iostat=status) line
+      if (status == iostat_end) return
+      line_number = line_number + 1
+      if (status /= iostat_eor) return
+      first = verify(line, whitespace)
+      if (first == 0) cycle
+      if (line(first:first) == '#') cycle
+      last = verify(line, whitespace, back=.true.)
+      line = line(first:last)
+      return
+    end do
+  end subroutine next_conf_record
+
+  subroutine require_conf_record(unit, filename, line_number, line, description, field_count)
+    use, intrinsic :: iso_fortran_env, only: iostat_eor
+    integer, intent(in) :: unit
+    integer, intent(inout) :: line_number
+    character(len=*), intent(in) :: filename, description
+    character(len=*), intent(out) :: line
+    integer, intent(in), optional :: field_count
+    integer :: status, fields, i
+    logical :: in_field, in_space
+
+    call next_conf_record(unit, line, line_number, status)
+    if (status /= iostat_eor) call conf_error(filename, line_number, 'expected '//description)
+    if (.not. present(field_count)) return
+    fields = 0
+    in_field = .false.
+    do i = 1, len_trim(line)
+      in_space = line(i:i) == ' ' .or. line(i:i) == achar(9)
+      if (.not. in_space .and. .not. in_field) fields = fields + 1
+      in_field = .not. in_space
+    end do
+    if (fields /= field_count .or. scan(line, ',/*') /= 0) &
+      call conf_error(filename, line_number, 'invalid '//description)
+  end subroutine require_conf_record
+
+  subroutine conf_error(filename, line_number, message)
+    use, intrinsic :: iso_fortran_env, only: error_unit
+    character(len=*), intent(in) :: filename, message
+    integer, intent(in) :: line_number
+
+    write(error_unit,'(A,A,A,I0,A,A)') 'Invalid configuration ', trim(filename), ', line ', line_number, ': ', trim(message)
+    error stop 1
+  end subroutine conf_error
 
   subroutine read_int(i, fileid, errmsg, ranges, minimal, maximal, noexit)
     use typy

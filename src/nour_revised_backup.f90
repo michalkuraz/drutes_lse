@@ -40,8 +40,12 @@ program nour
 
   integer :: unit
   integer :: ios
+  integer :: nargs
 
   character(len=256) :: mesh_file_name
+  character(len=32) :: run_mode
+  logical :: uh_run
+  real(kind=rkind) :: total_catchment_area
 
 
   !==============================================================
@@ -49,6 +53,22 @@ program nour
   !==============================================================
 
   mesh_file_name = "mesh.txt"
+  ! No arguments: normal simulation. One --uh argument: UH experiment.
+  nargs = command_argument_count()
+  uh_run = .false.
+  select case (nargs)
+  case (0)
+    run_mode = "normal"
+  case (1)
+    call get_command_argument(1, run_mode)
+    if (trim(run_mode) == "--uh") then
+      uh_run = .true.
+    else
+      error stop "Usage: ./nour [--uh]"
+    end if
+  case default
+    error stop "Usage: ./nour [--uh]"
+  end select
 
 
   !==============================================================
@@ -294,6 +314,11 @@ program nour
 
   call init_hydro()
 
+  ! Keep the original one-hour time step. The UH run bypasses
+  ! nonlinear runoff generation and injects 1 mm effective rainfall.
+  call set_routing_time_constant(3600.0_rkind)
+  call set_unit_hydrograph_mode(uh_run)
+
 
   !==============================================================
   ! RUN HYDROLOGICAL MODEL
@@ -305,6 +330,16 @@ program nour
 
 
   call compute_all()
+
+  if (uh_run) then
+    print *, "UH experiment written to unit_hydrograph_1h.csv"
+    print *, "Expected total runoff volume [m3] = ", &
+      sum(elements%area) / 1000.0_rkind
+    print *, "Simulated outlet volume [m3] = ", sum(outlet_Q)
+    print *, "Residual in routing storage [m3] = ", &
+      sum(elements%area) / 1000.0_rkind - sum(outlet_Q)
+    stop
+  end if
 
 
   print *, "-----------------------------------------------"
@@ -431,7 +466,7 @@ program nour
   !--------------------------------------------------------------
 
   write(unit,'(A)') &
-       "step,element,Qin,Qout,Overflow,Storage,RoutingResidual"
+       "step,element,Qin_m3,Qout_m3,LocalRunoff_mm,RoutingStorage_m3,RoutingResidual_m3"
 
 
   !--------------------------------------------------------------

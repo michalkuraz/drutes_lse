@@ -19,6 +19,7 @@ module globals
 
   type :: nodes_str
      real(kind=rkind), allocatable :: data(:,:)
+     integer(kind=ikind), allocatable :: edge(:) ! Physical curve at each Gmsh boundary node
      logical,       allocatable    :: watershed(:)
      integer(kind=ikind)           :: kolik = 0
      real(kind=rkind), allocatable :: altitude(:)
@@ -66,32 +67,72 @@ module globals
 ! SIMULATION TIME CONTROL
 ! ============================================================
 
-    integer(kind=ikind), parameter :: n_meteo_days = 355_ikind
+  integer(kind=ikind), parameter :: steps_per_day = 24_ikind
+  integer(kind=ikind) :: n_meteo_days, n_steps
+  real(kind=rkind) :: ntot_days
+  real(kind=rkind), parameter :: dt_hours = 24.0_rkind / steps_per_day
+  real(kind=rkind), parameter :: dt_days = 1.0_rkind / steps_per_day
+  real(kind=rkind), parameter :: dt_seconds = dt_hours * 3600.0_rkind
 
-    real(kind=rkind), parameter :: ntot_days  = &
-     real(n_meteo_days, rkind)
+  ! Forcing has relative day numbers and no wind measurement height.
+  integer(kind=ikind), parameter :: first_day_of_year = 172_ikind
+  integer(kind=ikind) :: first_forcing_day
+  real(kind=rkind), parameter :: phi = 0.614_rkind, wind_height_m = 2.0_rkind
+  real(kind=rkind), parameter :: alpha = 0.23_rkind, sigma = 4.903e-9_rkind, gsc = 0.0820_rkind
 
-    real(kind=rkind), parameter :: dt_hours   = 1.0_rkind
+  ! One soil horizon, with provisional parameters for the supplied example.
+  real(kind=rkind), parameter :: soil_depth_mm = 1000.0_rkind
+  real(kind=rkind), parameter :: theta_wilt = 0.08_rkind, theta_fc = 0.30_rkind, theta_sat = 0.42_rkind
+  real(kind=rkind), parameter :: soil_exponent = 3.0_rkind, surface_capacity_mm = 2.0_rkind
+  real(kind=rkind) :: sealed_fraction = 0.0_rkind
+  real(kind=rkind), parameter :: fast_threshold_mm = 20.0_rkind, fast_recession = 0.1_rkind
+  real(kind=rkind), parameter :: slow_recession = 0.05_rkind, slow_exponent = 1.0_rkind
+  real(kind=rkind), parameter :: percolation_fraction = 0.03_rkind, baseflow_recession = 0.02_rkind
 
-    real(kind=rkind), parameter :: dt_days    = &
-     dt_hours / 24.0_rkind
+  type :: soil_layer_parameters
+    real(kind=rkind) :: thickness_mm = soil_depth_mm
+    real(kind=rkind) :: wilt = theta_wilt, field_capacity = theta_fc, saturation = theta_sat
+    real(kind=rkind) :: exponent = soil_exponent, root_fraction = 1.0_rkind
+    real(kind=rkind) :: initial_theta = -1.0_rkind
+  end type
 
-    real(kind=rkind), parameter :: dt_seconds = &
-     dt_hours * 3600.0_rkind
+  type :: material_parameters
+    integer(kind=ikind) :: id = 1
+    real(kind=rkind) :: sealed = 0.0_rkind, surface_capacity = surface_capacity_mm, sealed_evap_coeff = 1.0_rkind
+    real(kind=rkind) :: canopy_capacity = 0.0_rkind, initial_canopy = 0.0_rkind
+    logical :: snow_enabled = .false.
+    real(kind=rkind) :: snow_threshold = 0.0_rkind, initial_swe = 0.0_rkind
+    real(kind=rkind) :: melt_dry = 2.0_rkind, melt_max = 5.0_rkind, melt_increment = 0.5_rkind
+    real(kind=rkind) :: fast_threshold = fast_threshold_mm, fast_rate = fast_recession
+    real(kind=rkind) :: slow_rate = slow_recession, slow_power = slow_exponent
+    real(kind=rkind) :: percolation_rate = percolation_fraction, baseflow_rate = baseflow_recession
+  end type
 
-    integer(kind=ikind), parameter :: n_steps = &
-     n_meteo_days * 24_ikind
+  type :: material_region
+    type(material_parameters) :: params
+    type(soil_layer_parameters), allocatable :: layers(:)
+  end type
 
+  type :: soil_layer_state
+    real(kind=rkind) :: water = 0.0_rkind, input, drainage, evaporation, change
+  end type
 
-     
+  type :: soil_profile_state
+    type(soil_layer_state), allocatable :: layers(:)
+  end type
 
-  integer(kind=ikind) :: CN, Julian_day
-  real(kind=rkind)    :: phi, as, bs, z, alpha, sigma, gsc, ccrop
+  type(material_region), allocatable :: materials(:)
+  type(soil_profile_state), allocatable :: soil_profiles(:)
+  integer, allocatable :: element_material_index(:)
+  logical :: configured_materials = .false.
+  real(kind=rkind), allocatable :: canopy_water(:), snow_water(:)
+  real(kind=rkind), allocatable :: canopy_hist(:,:), swe_hist(:,:), dCanopy(:,:), dSnow(:,:)
+  real(kind=rkind), allocatable :: canopy_et(:,:), snowfall(:,:), snowmelt(:,:), liquid_input(:,:), throughfall(:,:)
 
-  real(kind=rkind), allocatable :: precip(:,:), qinter(:,:), qout(:,:)
+  real(kind=rkind), allocatable :: precip(:), qinter(:,:), qout(:,:)
   real(kind=rkind), allocatable :: conduct(:), G(:)
-  real(kind=rkind), allocatable :: Tmax(:,:), Tmin(:,:), Tmean(:,:)
-  real(kind=rkind), allocatable :: RHmax(:,:), RHmin(:,:), uz(:,:), soilcontent(:,:)
+  real(kind=rkind), allocatable :: Tmax(:), Tmin(:), Tmean(:)
+  real(kind=rkind), allocatable :: RHmax(:), RHmin(:), uz(:), pet_daily(:,:)
 
   real(kind=rkind), allocatable :: Qin_result(:,:), Qout_result(:,:)
   real(kind=rkind), allocatable :: Overflow_result(:,:), Storage_result(:,:)
@@ -105,6 +146,7 @@ module globals
 
   integer(kind=ikind), allocatable :: upstream_count(:)
   integer(kind=ikind), allocatable :: upstream_list(:,:)
+  real(kind=rkind), allocatable :: upstream_share(:,:), flow_share(:,:)
 
   type, public :: configuration
     character(len=1)    :: run_dual
@@ -131,16 +173,6 @@ module globals
   integer(kind=ikind), allocatable :: downstream(:)
   integer(kind=ikind), allocatable :: flow_order(:)
 
-  real(kind=rkind), allocatable :: Ksat_surf(:)
-  real(kind=rkind), allocatable :: Ksat_sub(:)
-  real(kind=rkind), allocatable :: Ksat_gw(:)
-
-  real(kind=rkind) :: ksurf_exp, ksub_exp
-  real(kind=rkind) :: cn_slope_coeff, infil_slope_coeff, min_edge_width
-  real(kind=rkind) :: qgw_slope_coeff, storage_slope_coeff
-  real(kind=rkind) :: theta_r, theta_s
-  real(kind=rkind) :: Beta1, Beta2, Beta3, Beta4, Beta5, z1, z2
-
   integer(kind=ikind) :: nsteps = 0
 
   ! ============================================================
@@ -148,17 +180,19 @@ module globals
   ! ============================================================
 
   ! Storages [mm]
-  real(kind=rkind), allocatable :: Ssurf(:), Ssub(:), Sgw(:)
+  real(kind=rkind), allocatable :: Ssurf(:), Ssoil(:), Ssub(:), Sgw(:)
 
   ! Fluxes [mm/timestep]
   real(kind=rkind), allocatable :: Pm(:,:), E_m(:,:), If_m(:,:)
   real(kind=rkind), allocatable :: q1(:,:), q2(:,:), q3(:,:), pc(:,:), bf(:,:)
 
+  real(kind=rkind), allocatable :: recharge(:,:), E_soil(:,:), E_surf(:,:), local_residual(:,:)
+
   ! ODE increments [mm/timestep]
-  real(kind=rkind), allocatable :: dSsurf(:,:), dSsub(:,:), dSgw(:,:)
+  real(kind=rkind), allocatable :: dSsurf(:,:), dSsoil(:,:), dSsub(:,:), dSgw(:,:)
 
   ! Storage histories [mm]
-  real(kind=rkind), allocatable :: Ssurf_hist(:,:), Ssub_hist(:,:), Sgw_hist(:,:)
+  real(kind=rkind), allocatable :: Ssurf_hist(:,:), Ssoil_hist(:,:), Ssub_hist(:,:), Sgw_hist(:,:)
 
   type :: meteodata_str
   type(smartarray_real) :: time

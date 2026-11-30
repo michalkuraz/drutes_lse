@@ -1,0 +1,29 @@
+$MeshFormat
+2.2 0 8
+$EndMeshFormat
+$PhysicalNames
+4
+1 7 "Catchment boundary"
+2 101 "Meadow"
+2 205 "Woodland"
+2 310 "Pavement"
+$EndPhysicalNames
+$Nodes
+5
+1 0 0 0
+2 6 0 0
+3 0 4 0
+4 0 -3 0
+5 6 4 0
+$EndNodes
+$Elements
+8
+1 1 2 7 1 1 4
+2 1 2 7 2 4 2
+3 1 2 7 3 2 5
+4 1 2 7 4 5 3
+5 1 2 7 5 3 1
+6 2 2 205 1 1 2 3
+7 2 2 101 2 4 2 1
+8 2 2 310 3 2 3 5
+$EndElements

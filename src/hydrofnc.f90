@@ -3,29 +3,6 @@ module hydrofnc
   use globals
   implicit none
 
-   ! ============================================================
-     ! Saturation vapor pressure [kPa]
-     ! Slope of saturation vapor pressure curve [kPa/degC]
-     ! Psychrometric constant [kPa/degC]
-     ! Convert measured wind speed to wind speed at 2 m [m/s]
-     ! Extraterrestrial radiation Ra [MJ m-2 day-1]
-     ! Net longwave radiation Rnl [MJ m-2 day-1]
-     ! Penman-Monteith reference evapotranspiration ETo [mm/day]
-     ! Effective soil saturation factor [-]
-     ! Unsaturated surface hydraulic conductivity [m/s]
-     ! Soil moisture reduction factor for infiltration [-]
-     ! Slope reduction factor for infiltration [-]
-     ! Slope-adjusted Curve Number [-]
-     ! P: Precipitation [mm/timestep]
-     ! E: Actual evapotranspiration [mm/timestep]
-     ! If: Infiltration [mm/timestep]
-     ! q1: Surface runoff [mm/timestep]
-     ! q2: Subsurface flow component (fast interflow) [mm/timestep]
-     ! q3: Subsurface drainage component(slow interflow) [mm/timestep]
-     ! pc: Percolation from subsurface to groundwater [mm/timestep]
-     ! bf: Baseflow from groundwater [mm/timestep]
- ! ============================================================
-
   real(kind=rkind), parameter :: PI_RKIND = 4.0_rkind * atan(1.0_rkind)
 
 contains
@@ -84,7 +61,7 @@ contains
 
     delta = 0.409_rkind * sin(2.0_rkind * PI_RKIND * real(jday, rkind) / 365.0_rkind - 1.39_rkind)
 
-    ws = acos(-tan(phi_loc) * tan(delta))
+    ws = acos(max(-1.0_rkind, min(1.0_rkind, -tan(phi_loc) * tan(delta))))
 
     Ra_daily = (24.0_rkind * 60.0_rkind / PI_RKIND) * gsc * dr * &
                (ws * sin(phi_loc) * sin(delta) + &
@@ -102,9 +79,9 @@ contains
     tmp = 0.5_rkind * (TmaxK**4 + TminK**4)
 
     if (Rso > 0.0_rkind) then
-      ratio = min(Rs / Rso, 1.0_rkind)
+      ratio = max(0.3_rkind, min(Rs / Rso, 1.0_rkind))
     else
-      ratio = 0.0_rkind
+      ratio = 0.3_rkind
     end if
 
     Rnl_daily = sigma * tmp * &
@@ -116,46 +93,48 @@ contains
   !==============================================================
   ! Penman-Monteith reference evapotranspiration ETo [mm/day]
   !==============================================================
-  real(kind=rkind) function penman_monteith(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
+  real(kind=rkind) function penman_monteith(element, day)
+    integer(kind=ikind), intent(in) :: element, day
 
     integer(kind=ikind) :: jday
     real(kind=rkind) :: es_Tmax, es_Tmin, es, ea
     real(kind=rkind) :: delta, gamma, u2, Ra, Rs, Rso
     real(kind=rkind) :: Rns, Rnl, Rn, G0
-    real(kind=rkind) :: L1, L2, L3, L4, nN
+    real(kind=rkind) :: L1, L2, L3, L4, elevation
+    real(kind=rkind), parameter :: radiation_coefficient = 0.16_rkind  ! Inland station
 
-    jday = Julian_day + int(real(tstep - 1, rkind) * dt_days, kind=ikind)
+    jday = 1_ikind + modulo(first_day_of_year + first_forcing_day + day - 3_ikind, 365_ikind)
+    elevation = elements%avgalt(element)
 
-    es_Tmax = esat(Tmax(element, tstep))
-    es_Tmin = esat(Tmin(element, tstep))
+    es_Tmax = esat(Tmax(day))
+    es_Tmin = esat(Tmin(day))
     es      = 0.5_rkind * (es_Tmax + es_Tmin)
 
-    ea = (es_Tmin * RHmax(element, tstep) + &
-          es_Tmax * RHmin(element, tstep)) / 200.0_rkind
+    ea = (es_Tmin * RHmax(day) + &
+          es_Tmax * RHmin(day)) / 200.0_rkind
 
-    delta = slope_vp(Tmean(element, tstep))
-    gamma = psychro_const(z)
-    u2    = wind2m(uz(element, tstep), z)
+    delta = slope_vp(Tmean(day))
+    gamma = psychro_const(elevation)
+    u2    = wind2m(uz(day), wind_height_m)
 
     Ra = Ra_daily(phi, jday)
 
-    nN  = 1.0_rkind
-    Rs  = (as + bs * nN) * Ra
-    Rso = (0.75_rkind + 2.0e-5_rkind * z) * Ra
+    Rso = (0.75_rkind + 2.0e-5_rkind * elevation) * Ra
+    ! FAO-56 Eq. 50 estimates daily solar radiation when it is unmeasured.
+    Rs = min(Rso, radiation_coefficient * sqrt(Tmax(day) - Tmin(day)) * Ra)
 
     Rns = (1.0_rkind - alpha) * Rs
 
-    Rnl = Rnl_daily(Tmax(element, tstep) + 273.16_rkind, &
-                    Tmin(element, tstep) + 273.16_rkind, &
+    Rnl = Rnl_daily(Tmax(day) + 273.15_rkind, &
+                    Tmin(day) + 273.15_rkind, &
                     ea, Rs, Rso)
 
-    Rn = max(Rns - Rnl, 0.0_rkind)
+    Rn = Rns - Rnl
     G0 = G(element)
 
     L1 = 0.408_rkind * delta * (Rn - G0)
 
-    L2 = gamma * (900.0_rkind / (Tmean(element, tstep) + 273.0_rkind)) * &
+    L2 = gamma * (900.0_rkind / (Tmean(day) + 273.0_rkind)) * &
          u2 * (es - ea)
 
     L3 = L1 + L2
@@ -169,215 +148,113 @@ contains
   end function penman_monteith
 
 
-  !==============================================================
-  ! Effective soil saturation factor [-]
-  !==============================================================
-  real(kind=rkind) function theta_effective(theta)
-    real(kind=rkind), intent(in) :: theta
+  ! mHM applies interception before separating throughfall into rain and snow.
+  pure subroutine canopy_snow_fluxes(p, precipitation, temperature, pet, canopy, swe, ecanopy, &
+    through, snow, melt, effective)
+    type(material_parameters), intent(in) :: p
+    real(kind=rkind), intent(in) :: precipitation, temperature, pet
+    real(kind=rkind), intent(inout) :: canopy, swe
+    real(kind=rkind), intent(out) :: ecanopy, through, snow, melt, effective
+    real(kind=rkind) :: water, degree_factor
 
-    if (theta_s > theta_r) then
-      theta_effective = (theta - theta_r) / (theta_s - theta_r)
-      theta_effective = max(0.0_rkind, min(1.0_rkind, theta_effective))
-    else
-      theta_effective = 1.0_rkind
+    water = canopy + precipitation
+    through = max(0.0_rkind, water - p%canopy_capacity)
+    canopy = min(p%canopy_capacity, water)
+    ecanopy = 0.0_rkind
+    if (p%canopy_capacity > epsilon(1.0_rkind)) then
+      ecanopy = min(canopy, pet * (canopy / p%canopy_capacity)**(2.0_rkind/3.0_rkind))
     end if
-  end function theta_effective
+    canopy = canopy - ecanopy
 
-
-  !==============================================================
-  ! Unsaturated surface hydraulic conductivity [m/s]
-  !==============================================================
-  real(kind=rkind) function ksurf_unsat(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-
-    ksurf_unsat = Ksat_surf(element) * &
-                  theta_effective(soilcontent(element,tstep))**ksurf_exp
-  end function ksurf_unsat
-
-
-  !==============================================================
-  ! Soil moisture reduction factor for infiltration [-]
-  ! High moisture gives lower infiltration capacity
-  !==============================================================
-  real(kind=rkind) function infil_moisture_factor(theta)
-    real(kind=rkind), intent(in) :: theta
-
-    if (theta_s > theta_r) then
-      infil_moisture_factor = (theta_s - theta) / (theta_s - theta_r)
-      infil_moisture_factor = max(0.0_rkind, min(1.0_rkind, infil_moisture_factor))
-    else
-      infil_moisture_factor = 1.0_rkind
+    snow = 0.0_rkind
+    melt = 0.0_rkind
+    effective = through
+    if (.not. p%snow_enabled) return
+    if (temperature <= p%snow_threshold) then
+      snow = through
+      swe = swe + snow
+      effective = 0.0_rkind
+    else if (swe > 0.0_rkind) then
+      degree_factor = min(p%melt_max * dt_days, p%melt_dry * dt_days + p%melt_increment * precipitation)
+      melt = min(swe, degree_factor * (temperature - p%snow_threshold))
+      swe = swe - melt
+      effective = effective + melt
     end if
-  end function infil_moisture_factor
+  end subroutine
 
+  ! Storages and fluxes are whole-cell equivalent depths in mm.
+  pure subroutine surface_soil_fluxes(p, layers, rain, pet, ecanopy, surface, soil, direct, infiltration, &
+    drainage, esurf, esoil)
+    type(material_parameters), intent(in) :: p
+    type(soil_layer_parameters), intent(in) :: layers(:)
+    real(kind=rkind), intent(in) :: rain, pet
+    real(kind=rkind), intent(in) :: ecanopy
+    real(kind=rkind), intent(inout) :: surface
+    type(soil_layer_state), intent(inout) :: soil(:)
+    real(kind=rkind), intent(out) :: direct, infiltration, drainage, esurf, esoil
+    real(kind=rkind) :: capacity_sealed, pervious, sat, wilt, fc, retained, stress, old_storage, remaining_pet
+    integer :: h
 
-  !==============================================================
-  ! Slope reduction factor for infiltration [-]
-  ! Steeper slopes reduce infiltration opportunity
-  !==============================================================
-  real(kind=rkind) function infil_slope_factor(element)
-    integer(kind=ikind), intent(in) :: element
-
-    infil_slope_factor = 1.0_rkind / &
-         (1.0_rkind + infil_slope_coeff * max(elements%slope(element), 0.0_rkind))
-  end function infil_slope_factor
-
-
-  !==============================================================
-  ! Slope-adjusted Curve Number [-]
-  !==============================================================
-  real(kind=rkind) function effective_cn(element)
-    integer(kind=ikind), intent(in) :: element
-    real(kind=rkind) :: slope_pct
-
-    slope_pct = 100.0_rkind * max(elements%slope(element), 0.0_rkind)
-
-    effective_cn = real(CN, rkind) + cn_slope_coeff * slope_pct
-    effective_cn = min(98.0_rkind, max(30.0_rkind, effective_cn))
-  end function effective_cn
-
-
-  !==============================================================
-  ! P: Precipitation [mm/timestep]
-  !==============================================================
-  real(kind=rkind) function precip_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-
-    precip_m_step = precip(element,tstep)
-  end function precip_m_step
-
-
-  !==============================================================
-  ! E: Actual evapotranspiration [mm/timestep]
-  ! E = ETo * soil moisture factor * dt_days
-  !==============================================================
-  real(kind=rkind) function evap_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-
-    evap_m_step = penman_monteith(element,tstep) * &
-                  theta_effective(soilcontent(element,tstep)) * dt_days
-  end function evap_m_step
-
-
-  !==============================================================
-  ! If: Infiltration [mm/timestep]
-  !==============================================================
-  real(kind=rkind) function infil_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: cap
-
-    cap = ksurf_unsat(element,tstep) * 1000.0_rkind * dt_seconds * &
-          infil_moisture_factor(soilcontent(element,tstep)) * &
-          infil_slope_factor(element)
-
-    infil_m_step = min(precip_m_step(element,tstep), max(0.0_rkind, cap))
-  end function infil_m_step
-
-
-  !==============================================================
-  ! q1: Surface runoff [mm/timestep]
-  ! Slope-adjusted SCS-CN method
-  !==============================================================
-  real(kind=rkind) function q1_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: CN_eff, S, Ia, Pstep_mm, denom
-
-    CN_eff = effective_cn(element)
-
-    if (CN_eff <= 0.0_rkind) then
-      q1_m_step = 0.0_rkind
-      return
+    capacity_sealed = p%sealed * p%surface_capacity
+    surface = surface + p%sealed * rain
+    direct = max(0.0_rkind, surface - capacity_sealed)
+    surface = min(surface, capacity_sealed)
+    esurf = 0.0_rkind
+    if (capacity_sealed > 0.0_rkind) then
+      esurf = min(surface, p%sealed * max(0.0_rkind, pet / p%sealed_evap_coeff - ecanopy) * (surface / capacity_sealed))
     end if
+    surface = surface - esurf
 
-    Pstep_mm = max(0.0_rkind, precip(element,tstep))
+    pervious = 1.0_rkind - p%sealed
+    infiltration = pervious * rain
+    drainage = 0.0_rkind
+    esoil = 0.0_rkind
+    remaining_pet = pervious * max(0.0_rkind, pet - ecanopy)
+    drainage = infiltration
+    do h = 1, size(layers)
+      associate(state => soil(h), layer => layers(h))
+        old_storage = state%water
+        state%input = drainage
+        state%evaporation = 0.0_rkind
+        if (pervious > 0.0_rkind) then
+          sat = pervious * layer%thickness_mm * layer%saturation
+          wilt = pervious * layer%thickness_mm * layer%wilt
+          fc = pervious * layer%thickness_mm * layer%field_capacity
+          retained = min(sat - old_storage, drainage * (1.0_rkind - (old_storage / sat)**layer%exponent))
+          drainage = drainage - retained
+          state%water = min(sat, old_storage + retained)
+          stress = max(0.0_rkind, min(1.0_rkind, (state%water - wilt) / (fc - wilt)))
+          state%evaporation = min(state%water, remaining_pet * layer%root_fraction * stress)
+          state%water = state%water - state%evaporation
+          remaining_pet = max(0.0_rkind, remaining_pet - state%evaporation)
+          esoil = esoil + state%evaporation
+        end if
+        state%drainage = drainage
+        state%change = state%water - old_storage
+      end associate
+    end do
+  end subroutine surface_soil_fluxes
 
-    S  = (25400.0_rkind / CN_eff) - 254.0_rkind
-    Ia = 0.2_rkind * S
+  ! One-hour recession coefficients. The threshold applies to depth
+  ! on the pervious area; the stores and reported fluxes use whole-cell depth.
+  pure subroutine reservoir_fluxes(p, drainage, upper, ground, fast, slow, percolation, baseflow)
+    type(material_parameters), intent(in) :: p
+    real(kind=rkind), intent(in) :: drainage
+    real(kind=rkind), intent(inout) :: upper, ground
+    real(kind=rkind), intent(out) :: fast, slow, percolation, baseflow
+    real(kind=rkind) :: pervious
 
-    if (S <= 0.0_rkind .or. Pstep_mm <= Ia) then
-      q1_m_step = 0.0_rkind
-    else
-      denom = Pstep_mm - Ia + S
-
-      if (denom <= 0.0_rkind) then
-        q1_m_step = 0.0_rkind
-      else
-        q1_m_step = ((Pstep_mm - Ia)**2 / denom)
-      end if
-    end if
-  end function q1_m_step
-
-
-  !==============================================================
-  ! q2: Subsurface flow component (fast interflow) [mm/timestep]
-  ! Uses previous subsurface storage Ssub
-  !==============================================================
-  real(kind=rkind) function q2_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: Ssub_old
-
-    if (tstep <= 1_ikind) then
-      Ssub_old = Ssub(element)
-    else
-      Ssub_old = Ssub_hist(element,tstep-1)
-    end if
-
-    q2_m_step = max(infil_m_step(element,tstep)**2 + Ssub_old - &
-                    Beta1 * (z2 - z1), 0.0_rkind)
-  end function q2_m_step
-
-
-  !==============================================================
-  ! q3: Subsurface drainage component(slow interflow) [mm/timestep]
-  ! Uses previous subsurface storage Ssub
-  !==============================================================
-  real(kind=rkind) function q3_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: Ssub_old
-
-    if (tstep <= 1_ikind) then
-      Ssub_old = Ssub(element)
-    else
-      Ssub_old = Ssub_hist(element,tstep-1)
-    end if
-
-    q3_m_step = Beta2 * max(Ssub_old, 0.0_rkind)**Beta3
-  end function q3_m_step
-
-
-  !==============================================================
-  ! pc: Percolation from subsurface to groundwater [mm/timestep]
-  ! Uses previous subsurface storage Ssub
-  !==============================================================
-  real(kind=rkind) function pc_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: Ssub_old
-
-    if (tstep <= 1_ikind) then
-      Ssub_old = Ssub(element)
-    else
-      Ssub_old = Ssub_hist(element,tstep-1)
-    end if
-
-    pc_m_step = Beta4 * max(Ssub_old, 0.0_rkind)
-  end function pc_m_step
-
-
-  !==============================================================
-  ! bf: Baseflow from groundwater [mm/timestep]
-  ! Uses previous groundwater storage Sgw
-  !==============================================================
-  real(kind=rkind) function bf_m_step(element, tstep)
-    integer(kind=ikind), intent(in) :: element, tstep
-    real(kind=rkind) :: Sgw_old
-
-    if (tstep <= 1_ikind) then
-      Sgw_old = Sgw(element)
-    else
-      Sgw_old = Sgw_hist(element,tstep-1)
-    end if
-
-    bf_m_step = Beta5 * max(Sgw_old, 0.0_rkind)
-  end function bf_m_step
-
+    pervious = 1.0_rkind - p%sealed
+    upper = upper + drainage
+    fast = min(upper, p%fast_rate * max(0.0_rkind, upper - pervious * p%fast_threshold))
+    upper = upper - fast
+    slow = 0.0_rkind
+    if (pervious > 0.0_rkind) slow = min(upper, p%slow_rate * upper * (upper / pervious)**(p%slow_power - 1))
+    upper = upper - slow
+    percolation = min(upper, p%percolation_rate * upper)
+    upper = upper - percolation
+    ground = ground + percolation
+    baseflow = min(ground, p%baseflow_rate * ground)
+    ground = ground - baseflow
+  end subroutine reservoir_fluxes
 end module hydrofnc

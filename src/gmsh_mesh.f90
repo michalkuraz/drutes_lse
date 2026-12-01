@@ -1,5 +1,5 @@
 module gmsh_mesh
-  use typy, only: ikind, rkind
+  use typy, only: ikind, rkind, stdikind
   use globals, only: nodes_str
   use iso_fortran_env, only: error_unit, iostat_eor
   use ieee_arithmetic, only: ieee_is_finite
@@ -9,21 +9,27 @@ module gmsh_mesh
 
   ! Map positive Gmsh tags to dense indices without allocating up to the largest tag.
   type :: tag_map
-    integer(ikind), allocatable :: head(:), link(:), tags(:)
+    integer(kind=ikind), dimension(:), allocatable :: head, link, tags
   end type
   character(*), parameter :: spaces = ' ' // achar(9)
+
 contains
+
   subroutine init_map(map, count)
+
     type(tag_map), intent(out) :: map
-    integer(ikind), intent(in) :: count
+    integer(kind=ikind), intent(in) :: count
+
     allocate(map%head(count), map%link(count), map%tags(count))
     map%head = 0
   end subroutine
 
   function lookup(map, tag) result(row)
+
     type(tag_map), intent(in) :: map
-    integer(ikind), intent(in) :: tag
-    integer(ikind) :: row
+    integer(kind=ikind), intent(in) :: tag
+    integer(kind=ikind) :: row
+
     row = map%head(1 + modulo(tag, size(map%head,kind=ikind)))
     do while (row > 0)
       if (map%tags(row) == tag) return
@@ -32,19 +38,24 @@ contains
   end function
 
   subroutine insert(map, tag, row)
+
     type(tag_map), intent(inout) :: map
-    integer(ikind), intent(in) :: tag, row
-    integer(ikind) :: bucket
+    integer(kind=ikind), intent(in) :: tag, row
+    integer(kind=ikind) :: bucket
+
     bucket = 1 + modulo(tag, size(map%head,kind=ikind))
     map%tags(row) = tag
     map%link(row) = map%head(bucket)
     map%head(bucket) = row
   end subroutine
 
-  integer function field_count(line) result(n)
+  function field_count(line) result(n)
+
+    integer(kind=ikind) :: n
     character(*), intent(in) :: line
-    integer :: i
+    integer(kind=ikind) :: i
     logical :: in_field, previous
+
     previous = .false.
     n = 0
     do i = 1, len(line)
@@ -56,18 +67,22 @@ contains
 
   ! Adapted from drutes-dev, src/tools/read_inputs.f90, read_2dmesh_gmsh.
   ! Unit is positioned immediately after $MeshFormat.
+
   subroutine read_gmsh_v2(unit, filename, mesh_nodes, cells, triangles)
-    integer, intent(in) :: unit
+
+    integer(kind=stdikind), intent(in) :: unit
     character(*), intent(in) :: filename
     type(nodes_str), intent(out) :: mesh_nodes
-    integer(ikind), allocatable, intent(out) :: cells(:,:)
-    integer(ikind), intent(out) :: triangles
+    integer(kind=ikind), dimension(:,:), allocatable, intent(out) :: cells
+    integer(kind=ikind), intent(out) :: triangles
     type(tag_map) :: node_map, element_map
     character(:), allocatable :: line
-    integer(ikind) :: total, row, id, tag_count, physical, vertices(3)
-    integer(ikind), allocatable :: fields(:)
-    integer :: line_no, ios, binary, data_size, n, vertex_count, k
-    real(rkind) :: version, xyz(3)
+    integer(kind=ikind) :: total, row, id, tag_count, physical
+    integer(kind=ikind), dimension(3) :: vertices
+    integer(kind=ikind), dimension(:), allocatable :: fields
+    integer(kind=ikind) :: line_no, ios, binary, data_size, n, vertex_count, k
+    real(kind=rkind) :: version
+    real(kind=rkind), dimension(3) :: xyz
 
     line_no = 1
     call next_line()
@@ -144,15 +159,20 @@ contains
     call expect('$EndElements')
     if (triangles == 0) call fail('mesh contains no three-node triangles')
   contains
+
     subroutine fail(message)
+
       character(*), intent(in) :: message
+
       write(error_unit,'(A,A,I0,2A)') trim(filename), ':', line_no, ': ', message
       error stop 'Invalid Gmsh mesh'
     end subroutine
 
     subroutine next_line()
+
       character(256) :: chunk
-      integer :: status, used
+      integer(kind=ikind) :: status, used
+
       line_no = line_no + 1
       line = ''
       do
@@ -165,14 +185,18 @@ contains
     end subroutine
 
     subroutine expect(marker)
+
       character(*), intent(in) :: marker
+
       call next_line()
       if (line /= marker) call fail('expected '//marker)
     end subroutine
 
     subroutine seek_section(marker)
+
       character(*), intent(in) :: marker
       character(:), allocatable :: closing
+
       do
         call next_line()
         if (line == marker) return
@@ -187,7 +211,9 @@ contains
     end subroutine
 
     subroutine read_count(count)
-      integer(ikind), intent(out) :: count
+
+      integer(kind=ikind), intent(out) :: count
+
       call next_line()
       read(line,*,iostat=ios) count
       if (ios /= 0 .or. field_count(line) /= 1 .or. verify(line,spaces//'0123456789') /= 0) call fail('invalid record count')

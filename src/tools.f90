@@ -4,17 +4,18 @@ module tools
   implicit none
 contains
 
- 
 
   ! -----------------------------------------------------
   ! Find neighbours: elements that share an edge
   ! -----------------------------------------------------
+
   subroutine find_neighbours(elems, nodes_loc)
+
     type(elements_str), intent(inout) :: elems
-    type(nodes_str),    intent(in)    :: nodes_loc
+    type(nodes_str), intent(in) :: nodes_loc
 
     integer(kind=ikind) :: el, side, edge, candidate, first, last, other, other_side
-    integer(kind=ikind), allocatable :: head(:), next_edge(:), end_node(:)
+    integer(kind=ikind), dimension(:), allocatable :: head, next_edge, end_node
 
     ! Index an undirected edge by its smaller node ID, then match its other end.
     ! A triangle has at most one neighbour across each of its three sides.
@@ -50,6 +51,7 @@ contains
 
 
   function avg(r) result(avgval)
+
     real(kind=rkind), dimension(:), intent(in) :: r
     real(kind=rkind) :: avgval
     integer(kind=ikind) :: i
@@ -62,16 +64,15 @@ contains
   end function avg
 
 
-
-
-
   !==============================================================
   !   COMPUTE ELEMENT AREAS
   !==============================================================
+
   subroutine compute_areas()
+
     integer(kind=ikind) :: i
     integer(kind=ikind) :: n1, n2, n3
-    real(kind=rkind) :: a(2), b(2), c(2)
+    real(kind=rkind), dimension(2) :: a, b, c
     real(kind=rkind) :: total_area
 
     total_area = 0.0_rkind
@@ -93,8 +94,10 @@ contains
 
 
   pure function area_triangle(a,b,c) result(area)
-    real(kind=rkind), intent(in) :: a(2), b(2), c(2)
+
+    real(kind=rkind), dimension(2), intent(in) :: a, b, c
     real(kind=rkind) :: area
+
     area = 0.5_rkind * abs((b(1)-a(1))*(c(2)-a(2)) - (b(2)-a(2))*(c(1)-a(1)))
   end function area_triangle
 
@@ -102,7 +105,9 @@ contains
   !==============================================================
   !   COMPUTE average altitude per element
   !==============================================================
+
   subroutine compute_avgalt()
+
     integer(kind=ikind) :: i, n1, n2, n3
     real(kind=rkind) :: z1, z2, z3
 
@@ -126,12 +131,8 @@ contains
   end subroutine compute_avgalt
 
 
- 
-
-
-
-
   function setlines(el, nd) result(pts)
+
     integer(kind=ikind), intent(in) :: el, nd
     integer(kind=ikind), dimension(2) :: pts
     integer(kind=ikind), dimension(3) :: neighnds, elnds
@@ -160,6 +161,7 @@ contains
 
 
   function matchlines(l1, l2) result(true)
+
     integer(kind=ikind), dimension(2), intent(in) :: l1, l2
     logical :: true
 
@@ -177,6 +179,7 @@ contains
 
 
   function getcenter(el) result(xy)
+
     integer(kind=ikind), intent(in) :: el
     real(kind=rkind), dimension(2) :: xy
 
@@ -186,8 +189,10 @@ contains
 
 
   function dist(A,B) result(l)
-    real(kind=rkind), dimension(:), intent(in) :: A,B
+
+    real(kind=rkind), dimension(:), intent(in) :: A, B
     real(kind=rkind) :: l
+
     l = sqrt((A(1)-B(1))*(A(1)-B(1)) + (A(2)-B(2))*(A(2)-B(2)))
   end function dist
 
@@ -195,7 +200,9 @@ contains
   !   COMPUTE local element slope from triangle plane
   !   slope = sqrt( (dz/dx)^2 + (dz/dy)^2 )   [m/m]
   !==============================================================
+
   subroutine compute_element_slopes()
+
     integer(kind=ikind) :: i, n1, n2, n3
     real(kind=rkind) :: x1, y1, z1
     real(kind=rkind) :: x2, y2, z2
@@ -233,7 +240,4 @@ contains
   end subroutine compute_element_slopes
 
 
-
-
- 
 end module tools

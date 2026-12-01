@@ -1,19 +1,22 @@
 module solver
   use typy
   use globals
-  use hydrofnc, only: canopy_snow_fluxes, surface_soil_fluxes, reservoir_fluxes
+  use hydrofnc, only: update_land_fluxes
   use routing, only: route_step, unit_hydrograph_enabled, external_runoff_enabled
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   implicit none
+  private
+  public :: compute_all
 
 contains
 
   subroutine update_storage_odes(tstep, layer_unit)
+
     integer(kind=ikind), intent(in) :: tstep
-    integer, intent(in) :: layer_unit
+    integer(kind=ikind), intent(in) :: layer_unit
     integer(kind=ikind) :: el, day
-    integer :: mat, h
-    real(kind=rkind) :: old_surface, old_soil, old_upper, old_ground, old_canopy, old_snow, pet, residual, scale
+    integer(kind=ikind) :: h
+    real(kind=rkind) :: old_surface, old_soil, old_upper, old_ground, old_canopy, old_snow, residual, scale
 
     day = (tstep - 1) / steps_per_day + 1
     do el = 1, elements%kolik
@@ -23,17 +26,10 @@ contains
       old_ground = Sgw(el)
       old_canopy = canopy_water(el)
       old_snow = snow_water(el)
-      mat = element_material_index(el)
-      pet = pet_daily(el,day) * dt_days
 
       Pm(el,tstep) = precip(day) * dt_days
-      associate(region => materials(mat), layers => soil_profiles(el)%layers)
-        call canopy_snow_fluxes(region%params, Pm(el,tstep), Tmean(day), pet, canopy_water(el), snow_water(el), &
-          canopy_et(el,tstep), throughfall(el,tstep), snowfall(el,tstep), snowmelt(el,tstep), liquid_input(el,tstep))
-        call surface_soil_fluxes(region%params, region%layers, liquid_input(el,tstep), pet, canopy_et(el,tstep), &
-          Ssurf(el), layers, q1(el,tstep), If_m(el,tstep), recharge(el,tstep), E_surf(el,tstep), E_soil(el,tstep))
-        call reservoir_fluxes(region%params, recharge(el,tstep), Ssub(el), Sgw(el), &
-          q2(el,tstep), q3(el,tstep), pc(el,tstep), bf(el,tstep))
+      call update_land_fluxes(el, tstep, day)
+      associate(layers => soil_profiles(el)%layers)
         Ssoil(el) = sum(layers%water)
         do h = 1, size(layers)
           associate(state => layers(h))
@@ -87,8 +83,9 @@ contains
   end subroutine update_storage_odes
 
   subroutine compute_all()
+
     integer(kind=ikind) :: t
-    integer :: layer_unit, status
+    integer(kind=ikind) :: layer_unit, status
     logical :: run_hydrology
 
     time = 0.0_rkind

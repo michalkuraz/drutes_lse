@@ -8,18 +8,25 @@ module terrain_dem
   private
   public :: sample_dem
 contains
+
   subroutine sample_dem(filename, mesh)
+
     character(*), intent(in) :: filename
     type(nodes_str), intent(inout) :: mesh
-    integer :: unit, status, line_number, i, field, code
-    integer :: dims(2), lower(2), upper(2), south, north
-    integer(ikind) :: node
-    logical :: seen(6), corner(2)
+    integer(kind=ikind) :: unit, status, line_number, i, field, code
+    integer(kind=ikind), dimension(2) :: dims, lower, upper
+    integer(kind=ikind) :: south, north
+    integer(kind=ikind) :: node
+    logical, dimension(6) :: seen
+    logical, dimension(2) :: corner
     character(64) :: key
     character(1024) :: line
     character(512) :: message
-    real(rkind) :: origin(2), cellsize, nodata, pos(2), fraction(2), bottom, top
-    real(rkind), allocatable :: grid(:,:)
+    real(kind=rkind), dimension(2) :: origin
+    real(kind=rkind) :: cellsize, nodata
+    real(kind=rkind), dimension(2) :: pos, fraction
+    real(kind=rkind) :: bottom, top
+    real(kind=rkind), dimension(:,:), allocatable :: grid
 
     open(newunit=unit, file=filename, status='old', action='read', iostat=status, iomsg=message)
     if (status /= 0) call fail('cannot open DEM: '//trim(message))
@@ -98,14 +105,16 @@ contains
     end do
   contains
     ! Read complete numeric tokens in blocks. ASCII Grid permits arbitrary row wrapping.
+
     subroutine read_values(values, total)
-      integer(ikind), intent(in) :: total
-      real(rkind), intent(out) :: values(total)
+
+      integer(kind=ikind), intent(in) :: total
+      real(kind=rkind), dimension(total), intent(out) :: values
       character(8192) :: block
       character(:), allocatable :: text, remainder
       character(*), parameter :: whitespace = ' '//achar(9)
-      integer(ikind) :: used
-      integer :: count, last, received, read_status, j
+      integer(kind=ikind) :: used
+      integer(kind=ikind) :: count, last, received, read_status, j
       logical :: in_value, is_space
 
       remainder = ''
@@ -137,13 +146,17 @@ contains
     end subroutine
 
     subroutine fail(reason)
+
       character(*), intent(in) :: reason
+
       write(error_unit,'(3A)') trim(filename), ': ', reason
       error stop 1
     end subroutine
 
     subroutine fail_node(reason)
+
       character(*), intent(in) :: reason
+
       write(error_unit,'(A,I0,A,2(1X,G0))') 'Mesh node ', node, ' at x,y', mesh%data(node,:)
       call fail(reason)
     end subroutine

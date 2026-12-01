@@ -8,13 +8,15 @@ contains
   ! -----------------------------------------------------
   ! Find neighbours: elements that share an edge
   ! -----------------------------------------------------
+
   subroutine find_neighbours(elems, nodes_loc)
+
     type(elements_str), intent(inout) :: elems
-    type(nodes_str),    intent(in)    :: nodes_loc   ! not used now, but fine
+    type(nodes_str), intent(in) :: nodes_loc  ! not used now, but fine
 
     integer(kind=ikind) :: nel
     integer(kind=ikind) :: i, j, k, shared
-    integer(kind=ikind) :: e1(3), e2(3)
+    integer(kind=ikind), dimension(3) :: e1, e2
 
     ! Number of elements in the mesh
     nel = elems%kolik

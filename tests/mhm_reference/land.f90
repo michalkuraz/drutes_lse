@@ -1,17 +1,17 @@
 ! Independent single-cell reference. Only forcing crosses over from the DRUtES run.
 program mhm_land_reference
-  use mo_kind, only: dp
+  use mo_kind, only: dp, i4
   use mo_canopy_interc
   use mo_snow_accum_melt
   use mo_soil_moisture
   use mo_runoff
   implicit none
-  integer :: layers, snow_on, hours, h, t, material
-  real(dp) :: sealed, capacity, evap_coeff, canopy_max, canopy, threshold, swe, dry, maximum, increment
-  real(dp) :: fast_threshold, kfast, kslow, power, kperc, kbase, pervious, thickness
-  real(dp) :: prec, temperature, pet, ecanopy, throughfall, melt, liquid, rain, snow, degree
-  real(dp) :: surface, esurface, direct, upper, ground, fast, slow, perc, base, total, recharge
-  real(dp), allocatable :: sat(:), fc(:), wilt(:), roots(:), exponent(:), soil(:), drain(:), aet(:)
+  integer(kind=i4) :: layers, snow_on, hours, h, t, material
+  real(kind=dp) :: sealed, capacity, evap_coeff, canopy_max, canopy, threshold, swe, dry, maximum, increment
+  real(kind=dp) :: fast_threshold, kfast, kslow, power, kperc, kbase, pervious, thickness
+  real(kind=dp) :: prec, temperature, pet, ecanopy, throughfall, melt, liquid, rain, snow, degree
+  real(kind=dp) :: surface, esurface, direct, upper, ground, fast, slow, perc, base, total, recharge
+  real(kind=dp), dimension(:), allocatable :: sat, fc, wilt, roots, exponent, soil, drain, aet
 
   read(*,*) material, layers, sealed, capacity, evap_coeff
   read(*,*) canopy_max, canopy

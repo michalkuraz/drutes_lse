@@ -7,38 +7,53 @@ module routing
   use, intrinsic :: iso_fortran_env, only: error_unit, iostat_end, iostat_eor
   implicit none
 
+  private
+  public :: read_routing_config, init_flow_topology, route_step, set_unit_hydrograph_mode
+  public :: open_runoff_input, close_runoff_input, unit_hydrograph_enabled, external_runoff_enabled
+
+  type :: mrm_state
+    logical :: enabled = .false.
+    real(kind=rkind) :: celerity = 1.0_rkind, step_seconds
+    integer(kind=ikind) :: substeps
+    real(kind=rkind), dimension(:), allocatable :: travel_time, weight
+    real(kind=rkind), dimension(:,:), allocatable :: previous_in, previous_out
+  end type mrm_state
+
+  type(mrm_state) :: mrm
   ! Routing volumes are in m3; K is in seconds.
-  real(kind=rkind), allocatable, private :: transit_storage_m3(:,:)  ! (element, component)
+  real(kind=rkind), dimension(:,:), allocatable, private :: transit_storage_m3  ! (element, component)
   real(kind=rkind), private :: routing_K_seconds = 3600.0_rkind
   logical, private :: uh_mode = .false.
   logical, private :: csv_header_written = .false.
   real(kind=rkind), private :: uh_cumulative_outlet_m3 = 0.0_rkind
-  logical, private :: mrm_mode = .false.
   character(len=4096), private :: routing_network_file = ''
-  real(kind=rkind), private :: mrm_celerity = 1.0_rkind, mrm_step_seconds
-  integer, private :: mrm_substeps
-  real(kind=rkind), allocatable, private :: mrm_travel_time(:), mrm_weight(:)
-  real(kind=rkind), allocatable, private :: mrm_previous_in(:,:), mrm_previous_out(:,:)
-  integer, private :: runoff_input_unit = 0
+  integer(kind=ikind), private :: runoff_input_unit = 0
 
 contains
 
-  logical function unit_hydrograph_enabled()
-    unit_hydrograph_enabled = uh_mode
+  function unit_hydrograph_enabled() result(value)
+
+    logical :: value
+
+    value = uh_mode
   end function unit_hydrograph_enabled
 
-  logical function external_runoff_enabled()
-    external_runoff_enabled = runoff_input_unit /= 0
+  function external_runoff_enabled() result(value)
+
+    logical :: value
+
+    value = runoff_input_unit /= 0
   end function external_runoff_enabled
 
   subroutine read_routing_config()
+
     character(len=*), parameter :: config_file = 'drutes.conf/routing.conf'
     character(len=32) :: method
     character(len=4096) :: network_file
     character(len=512) :: message
     character(len=4096) :: line
     real(kind=rkind) :: celerity_m_s, linear_k_seconds
-    integer :: unit, status, line_number
+    integer(kind=ikind) :: unit, status, line_number
     logical :: exists
 
     method = 'linear'
@@ -83,15 +98,17 @@ contains
       close(unit)
     end if
 
-    mrm_mode = method == 'mrm'
-    mrm_celerity = celerity_m_s
+    mrm%enabled = method == 'mrm'
+    mrm%celerity = celerity_m_s
     routing_network_file = network_file
     routing_K_seconds = linear_k_seconds
     write(*,'(A,A)') 'Routing method: ', trim(method)
   end subroutine read_routing_config
 
   subroutine set_unit_hydrograph_mode(enabled)
+
     logical, intent(in) :: enabled
+
     uh_mode = enabled
     csv_header_written = .false.
     uh_cumulative_outlet_m3 = 0.0_rkind
@@ -99,9 +116,10 @@ contains
   end subroutine
 
   subroutine init_flow_topology()
+
     integer(kind=ikind) :: nel, el, nb, side, first, last, i, tail, other_side, opposite, other_opposite
-    integer(kind=ikind), allocatable :: flat_rank(:), flat_queue(:)
-    real(kind=rkind), allocatable :: edge_width(:,:), edge_drop(:,:)
+    integer(kind=ikind), dimension(:), allocatable :: flat_rank, flat_queue
+    real(kind=rkind), dimension(:,:), allocatable :: edge_width, edge_drop
     real(kind=rkind) :: distance, drop, total
 
     nel = elements%kolik
@@ -114,7 +132,7 @@ contains
     flow_share = 0.0_rkind
     if (len_trim(routing_network_file) /= 0) then
       call read_routing_network()
-      if (mrm_mode) call init_mrm_timing()
+      if (mrm%enabled) call init_mrm_timing()
       call order_flow_graph()
       return
     end if
@@ -182,7 +200,7 @@ contains
       downstream(el) = elements%downstream(el)%els(maxloc(flow_share(el,:),dim=1))
       flow_share(el,:) = flow_share(el,:) / total
     end do
-    if (mrm_mode) then
+    if (mrm%enabled) then
       call select_mrm_mesh_reaches()
       call init_mrm_timing()
     end if
@@ -190,8 +208,9 @@ contains
   end subroutine init_flow_topology
 
   subroutine order_flow_graph()
+
     integer(kind=ikind) :: nel, el, nb, side, slot, tail, i
-    integer(kind=ikind), allocatable :: pending(:)
+    integer(kind=ikind), dimension(:), allocatable :: pending
 
     nel = elements%kolik
     allocate(pending(nel), source=0_ikind)
@@ -247,14 +266,15 @@ contains
   end subroutine order_flow_graph
 
   subroutine read_routing_network()
+
     integer(kind=ikind) :: nel, el, row_id, receiver, chosen
-    integer :: network_unit, status, k
+    integer(kind=ikind) :: network_unit, status, k
     real(kind=rkind) :: distance, speed, slope, width
     character(len=1024) :: line
     character :: extra
 
     nel = elements%kolik
-    allocate(mrm_travel_time(nel), source=0.0_rkind)
+    allocate(mrm%travel_time(nel), source=0.0_rkind)
     open(newunit=network_unit, file=routing_network_file, status='old', action='read', iostat=status)
     if (status /= 0) error stop 'Cannot open mRM network CSV'
     read(network_unit, '(A)', advance='no', iostat=status) line
@@ -275,8 +295,8 @@ contains
         if (distance /= 0.0_rkind .or. speed /= 0.0_rkind) call invalid_network(el)
       else
         if (distance <= 0.0_rkind .or. speed <= 0.0_rkind) call invalid_network(el)
-        mrm_travel_time(el) = distance / speed
-        if (.not. ieee_is_finite(mrm_travel_time(el)) .or. mrm_travel_time(el) <= 0.0_rkind) call invalid_network(el)
+        mrm%travel_time(el) = distance / speed
+        if (.not. ieee_is_finite(mrm%travel_time(el)) .or. mrm%travel_time(el) <= 0.0_rkind) call invalid_network(el)
         chosen = findloc(elements%neighbours(el,:), receiver, dim=1, kind=ikind)
         width = 0.0_rkind
         if (chosen == 0) then
@@ -298,10 +318,11 @@ contains
   end subroutine read_routing_network
 
   subroutine select_mrm_mesh_reaches()
+
     integer(kind=ikind) :: nel, el, receiver, chosen, side
 
     nel = elements%kolik
-    allocate(mrm_travel_time(nel), source=0.0_rkind)
+    allocate(mrm%travel_time(nel), source=0.0_rkind)
     do el = 1, nel
       receiver = downstream(el)
       if (receiver == 0) cycle
@@ -312,50 +333,54 @@ contains
       end do
       flow_share(el,:) = 0.0_rkind
       flow_share(el,chosen) = 1.0_rkind
-      mrm_travel_time(el) = dist(getcenter(el), getcenter(receiver)) / mrm_celerity
-      if (.not. ieee_is_finite(mrm_travel_time(el)) .or. mrm_travel_time(el) <= 0.0_rkind) call invalid_network(el)
+      mrm%travel_time(el) = dist(getcenter(el), getcenter(receiver)) / mrm%celerity
+      if (.not. ieee_is_finite(mrm%travel_time(el)) .or. mrm%travel_time(el) <= 0.0_rkind) call invalid_network(el)
     end do
   end subroutine select_mrm_mesh_reaches
 
   subroutine init_mrm_timing()
+
     ! The published mRM schedule up to the hourly hydrology step.
-    integer, parameter :: cadence(*) = [60, 120, 180, 240, 300, 360, 600, 720, 900, 1200, 1800, 3600]
+    integer(kind=ikind), dimension(*), parameter :: cadence = [60, 120, 180, 240, 300, 360, 600, 720, 900, 1200, 1800, 3600]
     integer(kind=ikind) :: nel, el
-    integer :: k
+    integer(kind=ikind) :: k
     real(kind=rkind) :: min_travel_time, courant
 
     nel = elements%kolik
-    allocate(mrm_weight(nel), source=0.0_rkind)
-    allocate(mrm_previous_in(nel,4), mrm_previous_out(nel,4), source=0.0_rkind)
-    min_travel_time = min(dt_seconds, minval(mrm_travel_time, mask=downstream > 0))
+    allocate(mrm%weight(nel), source=0.0_rkind)
+    allocate(mrm%previous_in(nel,4), mrm%previous_out(nel,4), source=0.0_rkind)
+    min_travel_time = min(dt_seconds, minval(mrm%travel_time, mask=downstream > 0))
     if (min_travel_time >= cadence(1)) then
       k = count(cadence <= min_travel_time)
-      mrm_substeps = nint(dt_seconds) / cadence(k)
+      mrm%substeps = nint(dt_seconds) / cadence(k)
     else
       ! Small triangles can require a shorter CFL step than the mRM schedule.
-      if (min_travel_time <= dt_seconds / real(huge(mrm_substeps),rkind)) error stop 'mRM travel time is too short'
-      mrm_substeps = ceiling(dt_seconds / min_travel_time)
+      if (min_travel_time <= dt_seconds / real(huge(0_stdikind), rkind)) error stop 'mRM travel time is too short'
+      mrm%substeps = ceiling(dt_seconds / min_travel_time, kind=ikind)
     end if
-    mrm_step_seconds = dt_seconds / mrm_substeps
+    mrm%step_seconds = dt_seconds / mrm%substeps
     do el = 1, nel
       if (downstream(el) <= 0) cycle
-      courant = mrm_step_seconds / mrm_travel_time(el)
-      mrm_weight(el) = courant / (2.0_rkind + courant)
+      courant = mrm%step_seconds / mrm%travel_time(el)
+      mrm%weight(el) = courant / (2.0_rkind + courant)
     end do
-    write(*,'(A,G0,A,I0)') 'mRM routing step [s]: ', mrm_step_seconds, ', substeps per hour: ', mrm_substeps
+    write(*,'(A,G0,A,I0)') 'mRM routing step [s]: ', mrm%step_seconds, ', substeps per hour: ', mrm%substeps
   end subroutine init_mrm_timing
 
   subroutine invalid_network(element)
+
     integer(kind=ikind), intent(in) :: element
+
     write(error_unit,'(A,I0)') 'Invalid mRM network row for element ', element
     error stop 'Check element IDs, destinations, reach lengths and celerities'
   end subroutine invalid_network
 
   subroutine open_runoff_input(filename, steps)
+
     character(len=*), intent(in) :: filename
     integer(kind=ikind), intent(out) :: steps
     integer(kind=ikind) :: records
-    integer :: status
+    integer(kind=ikind) :: status
     character(len=1024) :: line
 
     open(newunit=runoff_input_unit, file=filename, status='old', action='read', iostat=status)
@@ -377,14 +402,17 @@ contains
   end subroutine open_runoff_input
 
   subroutine close_runoff_input()
+
     if (external_runoff_enabled()) close(runoff_input_unit)
     runoff_input_unit = 0
   end subroutine close_runoff_input
 
-  real(kind=rkind) function read_runoff_volume(step, element) result(volume)
+  function read_runoff_volume(step, element) result(volume)
+
+    real(kind=rkind) :: volume
     integer(kind=ikind), intent(in) :: step, element
     integer(kind=ikind) :: row_step, row_element
-    integer :: status, i
+    integer(kind=ikind) :: status, i
     real(kind=rkind) :: depth
     character(len=1024) :: line
     character :: extra
@@ -405,6 +433,7 @@ contains
   end function read_runoff_volume
 
   subroutine add_edge(el, side, neighbour, slope, width)
+
     integer(kind=ikind), intent(in) :: el, side, neighbour
     real(kind=rkind), intent(in) :: slope, width
 
@@ -416,13 +445,17 @@ contains
   ! All network transfers use VOLUMES (m3), never element depths.
   ! Outlet_Q is a VOLUME (m3 per timestep), not a depth.
   ! The linear-reservoir time constant must be calibrated.
+
   subroutine route_step(tstep)
+
     integer(kind=ikind), intent(in) :: tstep
     integer(kind=ikind) :: nel, el, unitno, ios
     real(kind=rkind) :: area_total
     real(kind=rkind) :: storage_before, storage_after, balance_in, residual
-    real(kind=rkind) :: uh_input_m3, uh_residual_m3, component_outlet(4)
-    real(kind=rkind), allocatable :: local_volume(:,:), previous_storage(:)
+    real(kind=rkind) :: uh_input_m3, uh_residual_m3
+    real(kind=rkind), dimension(4) :: component_outlet
+    real(kind=rkind), dimension(:,:), allocatable :: local_volume
+    real(kind=rkind), dimension(:), allocatable :: previous_storage
     character(len=40) :: filename
 
     nel = elements%kolik
@@ -450,7 +483,7 @@ contains
       end if
     end do
 
-    if (mrm_mode) then
+    if (mrm%enabled) then
       call route_mrm(local_volume, Qin_result(:,tstep), Qout_result(:,tstep), component_outlet)
     else
       call route_linear(local_volume, Qin_result(:,tstep), Qout_result(:,tstep), component_outlet)
@@ -516,9 +549,13 @@ contains
   end subroutine route_step
 
   subroutine route_linear(local_volume, inflows, outflows, outlet_volume)
-    real(kind=rkind), intent(in) :: local_volume(:,:)
-    real(kind=rkind), intent(out) :: inflows(:), outflows(:), outlet_volume(4)
-    real(kind=rkind) :: incoming(size(inflows),4), fraction, available(4), released(4)
+
+    real(kind=rkind), dimension(:,:), intent(in) :: local_volume
+    real(kind=rkind), dimension(:), intent(out) :: inflows, outflows
+    real(kind=rkind), dimension(4), intent(out) :: outlet_volume
+    real(kind=rkind), dimension(size(inflows), 4) :: incoming
+    real(kind=rkind) :: fraction
+    real(kind=rkind), dimension(4) :: available, released
     integer(kind=ikind) :: i, el, side, receiver
 
     incoming = 0.0_rkind
@@ -541,18 +578,22 @@ contains
   end subroutine route_linear
 
   subroutine route_mrm(local_volume, inflows, outflows, outlet_volume)
-    real(kind=rkind), intent(in) :: local_volume(:,:)
-    real(kind=rkind), intent(out) :: inflows(:), outflows(:), outlet_volume(4)
-    real(kind=rkind) :: incoming(size(inflows),4), lateral(size(inflows),4), inlet(4), released(4), weight, half_step
+
+    real(kind=rkind), dimension(:,:), intent(in) :: local_volume
+    real(kind=rkind), dimension(:), intent(out) :: inflows, outflows
+    real(kind=rkind), dimension(4), intent(out) :: outlet_volume
+    real(kind=rkind), dimension(size(inflows), 4) :: incoming, lateral
+    real(kind=rkind), dimension(4) :: inlet, released
+    real(kind=rkind) :: weight, half_step
     integer(kind=ikind) :: i, el, receiver
-    integer :: substep
+    integer(kind=ikind) :: substep
 
     inflows = 0.0_rkind
     outflows = 0.0_rkind
     outlet_volume = 0.0_rkind
     lateral = local_volume / dt_seconds
-    half_step = 0.5_rkind * mrm_step_seconds
-    do substep = 1, mrm_substeps
+    half_step = 0.5_rkind * mrm%step_seconds
+    do substep = 1, mrm%substeps
       incoming = 0.0_rkind
       do i = 1, elements%kolik
         el = flow_order(i)
@@ -560,22 +601,22 @@ contains
         receiver = downstream(el)
         if (receiver > 0) then
           ! mRM's zero-space-weight Muskingum recurrence, in convex-weight form.
-          weight = mrm_weight(el)
-          released = (1.0_rkind - 2.0_rkind*weight)*mrm_previous_out(el,:) + weight*(inlet + mrm_previous_in(el,:))
-          mrm_previous_in(el,:) = inlet
-          mrm_previous_out(el,:) = released
+          weight = mrm%weight(el)
+          released = (1.0_rkind - 2.0_rkind*weight)*mrm%previous_out(el,:) + weight*(inlet + mrm%previous_in(el,:))
+          mrm%previous_in(el,:) = inlet
+          mrm%previous_out(el,:) = released
           incoming(receiver,:) = incoming(receiver,:) + released
           ! Discrete storage for current-substep discharge sums.
-          transit_storage_m3(el,:) = (mrm_travel_time(el)-half_step)*released + half_step*inlet
+          transit_storage_m3(el,:) = (mrm%travel_time(el)-half_step)*released + half_step*inlet
         else if (elements%outlet(el)) then
           released = inlet
-          outlet_volume = outlet_volume + released * mrm_step_seconds
+          outlet_volume = outlet_volume + released * mrm%step_seconds
         else
           released = 0.0_rkind
-          transit_storage_m3(el,:) = transit_storage_m3(el,:) + inlet * mrm_step_seconds
+          transit_storage_m3(el,:) = transit_storage_m3(el,:) + inlet * mrm%step_seconds
         end if
-        inflows(el) = inflows(el) + sum(incoming(el,:)) * mrm_step_seconds
-        outflows(el) = outflows(el) + sum(released) * mrm_step_seconds
+        inflows(el) = inflows(el) + sum(incoming(el,:)) * mrm%step_seconds
+        outflows(el) = outflows(el) + sum(released) * mrm%step_seconds
       end do
     end do
   end subroutine route_mrm

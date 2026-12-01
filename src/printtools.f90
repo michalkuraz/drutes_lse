@@ -22,6 +22,7 @@
 !<
 
 module printtools
+  use typy, only: stdikind
   public :: progressbar
   public :: time2finish
   public :: printtime
@@ -31,14 +32,16 @@ module printtools
 contains
 
   !> if default output is stdout, then this procedure prints nice progress bar
+
   subroutine progressbar(j)
+
     use globals
     implicit none
 
-    integer, intent(in) :: j
-    integer, save       :: print_pos
-    integer             :: k
-    character(len=62)   :: bar
+    integer(kind=stdikind), intent(in) :: j
+    integer(kind=stdikind), save :: print_pos
+    integer(kind=stdikind) :: k
+    character(len=62) :: bar
 
     if (j < 1) then
       print_pos = -1
@@ -53,7 +56,7 @@ contains
         end do
 
         write(unit=terminal, fmt="(a1,a1,a63)", advance="no") "+", char(13), bar
-        call flush(terminal)
+        flush(terminal)
 
         print_pos = print_pos + 1
         if (j >= 100) then
@@ -70,11 +73,12 @@ contains
 
 
   subroutine printtime(message, t)
+
     use globals
     implicit none
 
     character(len=*), intent(in) :: message
-    real(4),          intent(in) :: t
+    real(kind=4), intent(in) :: t
 
     select case (int(t))
       case (0:60)
@@ -96,6 +100,7 @@ contains
 
 
   subroutine time2finish()
+
   use globals
   use core_tools
   use debug_tools
@@ -104,8 +109,8 @@ contains
   ! tmp, tmp1, sim_time, start_time, end_time, time, www
   ! are taken from module globals
 
-  real    :: now
-  integer :: fileid, ierrtime
+  real(kind=rkind) :: now
+  integer(kind=stdikind) :: fileid, ierrtime
 
   ! Try to read system uptime (Linux); fall back to CPU_TIME otherwise
   open(newunit=fileid, file="/proc/uptime", action="read", status="old", iostat=ierrtime)
@@ -169,11 +174,12 @@ end subroutine time2finish
 
 
   subroutine print_logo(fileid)
+
     use globals
     implicit none
 
-    integer, intent(in), optional :: fileid
-    integer                       :: iunit
+    integer(kind=stdikind), intent(in), optional :: fileid
+    integer(kind=stdikind) :: iunit
 
     if (present(fileid)) then
       iunit = fileid
@@ -193,11 +199,12 @@ end subroutine time2finish
 
 
   subroutine print_logo_small(fileid)
+
     use globals
     implicit none
 
-    integer, intent(in), optional :: fileid
-    integer                       :: iunit
+    integer(kind=stdikind), intent(in), optional :: fileid
+    integer(kind=stdikind) :: iunit
 
     if (present(fileid)) then
       iunit = fileid

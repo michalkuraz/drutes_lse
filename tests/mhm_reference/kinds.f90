@@ -7,5 +7,6 @@ end module
 module mo_constants
   use mo_kind, only: dp
   implicit none
-  real(dp), parameter :: eps_dp = epsilon(1._dp), twothird_dp = 2._dp / 3._dp
+  real(kind=dp), parameter :: eps_dp = epsilon(1._dp), twothird_dp = 2._dp / 3._dp
+
 end module

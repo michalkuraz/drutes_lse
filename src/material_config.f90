@@ -11,9 +11,10 @@ module material_config
 contains
 
   subroutine init_materials(filename)
+
     character(len=*), intent(in) :: filename
-    integer :: unit, status, count, layer_count, region, horizon, i, index
-    integer :: line_number, snow_switch
+    integer(kind=ikind) :: unit, status, count, layer_count, region, horizon, i, index
+    integer(kind=ikind) :: line_number, snow_switch
     integer(kind=ikind) :: default_id
     type(material_parameters) :: params
     type(soil_layer_parameters) :: layer
@@ -92,7 +93,9 @@ contains
   end subroutine
 
   subroutine validate_material(p)
+
     type(material_parameters), intent(in) :: p
+
     if (p%id < 1) call invalid_config('material IDs must be positive')
     if (.not. all(ieee_is_finite([p%sealed, p%surface_capacity, p%sealed_evap_coeff, p%canopy_capacity, &
       p%initial_canopy, p%snow_threshold, p%initial_swe, p%melt_dry, p%melt_max, p%melt_increment, &
@@ -110,7 +113,9 @@ contains
   end subroutine
 
   subroutine validate_layer(p)
+
     type(soil_layer_parameters), intent(in) :: p
+
     if (.not. all(ieee_is_finite([p%thickness_mm, p%wilt, p%field_capacity, p%saturation, &
       p%exponent, p%root_fraction, p%initial_theta]))) call invalid_config('soil parameters must be finite')
     if (p%thickness_mm <= 0 .or. p%wilt < 0 .or. p%wilt >= p%field_capacity .or. &
@@ -121,7 +126,9 @@ contains
   end subroutine
 
   subroutine invalid_config(message)
+
     character(len=*), intent(in) :: message
+
     write(error_unit, '(A)') 'Invalid material configuration: '//message
     error stop 1
   end subroutine

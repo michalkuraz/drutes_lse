@@ -13,12 +13,13 @@ module hydrotools
 contains
 
   subroutine read_mesh(filename)
+
     character(len=*), intent(in) :: filename
 
-    integer :: fileid, ios
-    integer :: i
+    integer(kind=stdikind) :: fileid, ios
+    integer(kind=ikind) :: i
     integer(kind=ikind) :: node_id, element_id, material_id, extra
-    integer(kind=ikind), allocatable :: cells(:,:)
+    integer(kind=ikind), dimension(:,:), allocatable :: cells
     character(len=1024) :: element_row
 
     open(newunit=fileid, file=filename, status='old', action='read', iostat=ios)
@@ -84,12 +85,13 @@ contains
   end subroutine read_mesh
 
 
-
   !==============================================================
   ! ALLOCATE MESH ARRAYS
   !==============================================================
+
   subroutine mesh_allocater()
-    integer :: el
+
+    integer(kind=ikind) :: el
 
     ! Triangles leave the fourth vertex slot at zero.
     if (.not. allocated(elements%data))       allocate(elements%data(elements%kolik, 4))
@@ -134,13 +136,14 @@ contains
   end subroutine mesh_allocater
 
   subroutine read_meteodata_csv(filename)
+
     character(len=*), intent(in) :: filename
-    integer :: unit, ios, line_no, field, start, comma, last, left, right
+    integer(kind=ikind) :: unit, ios, line_no, field, start, comma, last, left, right
     integer(kind=ikind) :: day, previous_day
     character(len=1024) :: line
     character(len=*), parameter :: whitespace = ' ' // achar(9)
     character(len=*), parameter :: numeric = '0123456789+-.eEdD'
-    real(kind=rkind) :: row(8)
+    real(kind=rkind), dimension(8) :: row
 
     allocate(meteodata(1))
     open(newunit=unit, file=filename, status='old', action='read', iostat=ios)
@@ -200,18 +203,21 @@ contains
   end subroutine read_meteodata_csv
 
   subroutine invalid_forcing(line_no)
-    integer, intent(in) :: line_no
+
+    integer(kind=ikind), intent(in) :: line_no
+
     write(error_unit, '(A,I0)') 'Invalid daily forcing on CSV line ', line_no
     error stop 'Check dates, missing fields and meteorological values'
   end subroutine invalid_forcing
 
   subroutine init_hydro(uh_run, runoff_steps, meteo_file)
+
     logical, intent(in) :: uh_run
     integer(kind=ikind), intent(in) :: runoff_steps
     character(len=*), intent(in) :: meteo_file
     integer(kind=ikind) :: el, day, ne
     integer(kind=ikind), parameter :: uh_response_days = 355_ikind
-    integer :: layer, mat
+    integer(kind=ikind) :: layer, mat
     real(kind=rkind) :: initial_theta
     logical :: routing_only
 

@@ -1,20 +1,25 @@
 ! Controlled confluence, nodes 1 and 3 drain to the outlet at node 2.
 ! The build imports the coefficient and link-update statements from the mRM checkout.
 program reach_reference
-  use mo_kind, only: dp
+  use mo_kind, only: dp, i4
   implicit none
   type coefficients
-    real(dp) :: routing_substep, nu1(3), nu2(3)
+    real(kind=dp) :: routing_substep
+    real(kind=dp), dimension(3) :: nu1, nu2
   end type
   type link_state
-    real(dp) :: current_routed(3)
+    real(kind=dp), dimension(3) :: current_routed
   end type
   type(coefficients) :: self
   type(link_state) :: state
   include 'cadence.inc'
-  real(dp) :: k(3), xi, inflow, prev_routed, prev_inflow, nu1, nu2, sums(3), depth(3), area(3)
-  real(dp) :: lateral(3), previous_input(3), last_out(3), shortest, control_step
-  integer :: n, t, iterations, s, hours
+  real(kind=dp), dimension(3) :: k
+  real(kind=dp) :: xi, inflow, prev_routed, prev_inflow, nu1, nu2
+  real(kind=dp), dimension(3) :: sums, depth, area
+  real(kind=dp), dimension(3) :: lateral, previous_input, last_out
+  real(kind=dp) :: shortest, control_step
+  integer(kind=i4) :: n, t, iterations, s, hours
+
   read(*,*) hours, area, k(1), k(3), control_step
   shortest = min(k(1), k(3))
   self%routing_substep = min(3600._dp, max(routing_steps(1), maxval(routing_steps, mask=routing_steps <= shortest)))

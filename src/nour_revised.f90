@@ -42,8 +42,8 @@
   integer(kind=ikind) :: side
   integer(kind=ikind) :: runoff_steps
 
-  integer :: unit
-  integer :: ios
+  integer(kind=ikind) :: unit
+  integer(kind=ikind) :: ios
   type(run_configuration) :: config
   real(kind=rkind) :: total_catchment_area
 

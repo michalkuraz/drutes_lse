@@ -11,8 +11,9 @@ module hydroprint
 contains
 
   subroutine write_routing_results()
+
     integer(kind=ikind) :: el, step
-    integer :: unit, status
+    integer(kind=ikind) :: unit, status
     real(kind=rkind) :: node_discharge
 
     open(newunit=unit, file='routing_results.csv', status='replace', action='write', iostat=status)
@@ -30,9 +31,10 @@ contains
   end subroutine write_routing_results
 
   subroutine write_outlet_hydrograph(catchment_area)
+
     real(kind=rkind), intent(in) :: catchment_area
     integer(kind=ikind) :: step
-    integer :: unit, status
+    integer(kind=ikind) :: unit, status
 
     open(newunit=unit, file='outlet_hydrograph.csv', status='replace', action='write', iostat=status)
     if (status /= 0) error stop 'Cannot write outlet_hydrograph.csv'
@@ -46,6 +48,7 @@ contains
   end subroutine write_outlet_hydrograph
 
   subroutine print_upstream_flows(tstep)
+
     integer(kind=ikind), intent(in) :: tstep
     integer(kind=ikind) :: nel, e, k
     real(kind=rkind) :: Qin_from_up
@@ -74,6 +77,7 @@ contains
 
 
   subroutine print_graph_diagnostics()
+
     integer(kind=ikind) :: el, i, nb, side
     real(kind=rkind) :: width, slope, nalt
 
@@ -107,6 +111,7 @@ contains
 
 
   subroutine print_water_balance(tstep)
+
     integer(kind=ikind), intent(in) :: tstep
     integer(kind=ikind) :: i
 
@@ -133,9 +138,10 @@ contains
 
 
   subroutine export_element_balance(filename)
+
     character(len=*), intent(in) :: filename
     integer(kind=ikind) :: i, t
-    integer :: unit, ios
+    integer(kind=ikind) :: unit, ios
 
     open(newunit=unit, file=filename, status="replace", action="write", iostat=ios)
 

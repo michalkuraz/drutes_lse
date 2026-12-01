@@ -3,6 +3,8 @@
 
 module typy
 
+  integer, parameter, public :: stdikind = kind(0)
+
   integer, parameter, public :: lowikind = selected_int_kind(5)
 
   integer, parameter, public :: dprec  = selected_real_kind(15,99)

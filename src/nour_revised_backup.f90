@@ -38,9 +38,9 @@ program nour
   integer(kind=ikind) :: t
   integer(kind=ikind) :: side
 
-  integer :: unit
-  integer :: ios
-  integer :: nargs
+  integer(kind=ikind) :: unit
+  integer(kind=ikind) :: ios
+  integer(kind=ikind) :: nargs
 
   character(len=256) :: mesh_file_name
   character(len=32) :: run_mode

@@ -9,26 +9,25 @@ module globals
      !elements_str
      ! SIMULATION TIME CONTROL
      !ODE water balance variables, all in depth units [mm]
-  
+
 ! ============================================================
 
 
-
   real(kind=rkind) :: tmp, tmp1, sim_time, start_time, end_time, time, time_step
-  logical          :: www
+  logical :: www
 
   type :: nodes_str
-     real(kind=rkind), allocatable :: data(:,:)
-     integer(kind=ikind), allocatable :: edge(:) ! Physical curve at each Gmsh boundary node
-     logical,       allocatable    :: watershed(:)
-     integer(kind=ikind)           :: kolik = 0
-     real(kind=rkind), allocatable :: altitude(:)
+     real(kind=rkind), dimension(:,:), allocatable :: data
+     integer(kind=ikind), dimension(:), allocatable :: edge  ! Physical curve at each Gmsh boundary node
+     logical, dimension(:), allocatable :: watershed
+     integer(kind=ikind) :: kolik = 0
+     real(kind=rkind), dimension(:), allocatable :: altitude
   end type nodes_str
 
   type, public :: stream_str
     integer(kind=ikind), dimension(3) :: els = 0
-    real(kind=rkind),    dimension(3) :: slopes = 0.0_rkind
-    real(kind=rkind),    dimension(3) :: widths = 0.0_rkind
+    real(kind=rkind), dimension(3) :: slopes = 0.0_rkind
+    real(kind=rkind), dimension(3) :: widths = 0.0_rkind
   end type stream_str
 
   type, public :: hydrobal_str
@@ -45,22 +44,22 @@ module globals
   end type hydrobal_str
 
   type :: elements_str
-     integer(kind=ikind), allocatable :: data(:,:)
-     real(kind=rkind),    allocatable :: area(:)
-     integer(kind=ikind), allocatable :: material(:)
-     type(hydrobal_str),  allocatable :: hydrobal(:)
-     integer(kind=ikind)              :: kolik = 0
-     integer(kind=ikind), allocatable :: neighbours(:,:)
-     real(kind=rkind),    allocatable :: avgalt(:)
-     real(kind=rkind),    allocatable :: slope(:)
-     real(kind=rkind),    allocatable :: overflow(:)
-     type(stream_str),    allocatable :: downstream(:)
-     type(stream_str),    allocatable :: upstream(:)
-     logical,             allocatable :: outlet(:), watershed(:)
-     integer(kind=ikind), allocatable :: ndwatershed(:,:), ndoutlet(:,:)
+     integer(kind=ikind), dimension(:,:), allocatable :: data
+     real(kind=rkind), dimension(:), allocatable :: area
+     integer(kind=ikind), dimension(:), allocatable :: material
+     type(hydrobal_str), dimension(:), allocatable :: hydrobal
+     integer(kind=ikind) :: kolik = 0
+     integer(kind=ikind), dimension(:,:), allocatable :: neighbours
+     real(kind=rkind), dimension(:), allocatable :: avgalt
+     real(kind=rkind), dimension(:), allocatable :: slope
+     real(kind=rkind), dimension(:), allocatable :: overflow
+     type(stream_str), dimension(:), allocatable :: downstream
+     type(stream_str), dimension(:), allocatable :: upstream
+     logical, dimension(:), allocatable :: outlet, watershed
+     integer(kind=ikind), dimension(:,:), allocatable :: ndwatershed, ndoutlet
   end type elements_str
 
-  type(nodes_str)    :: nodes
+  type(nodes_str) :: nodes
   type(elements_str) :: elements
 
    ! ============================================================
@@ -110,7 +109,7 @@ module globals
 
   type :: material_region
     type(material_parameters) :: params
-    type(soil_layer_parameters), allocatable :: layers(:)
+    type(soil_layer_parameters), dimension(:), allocatable :: layers
   end type
 
   type :: soil_layer_state
@@ -118,60 +117,62 @@ module globals
   end type
 
   type :: soil_profile_state
-    type(soil_layer_state), allocatable :: layers(:)
+    type(soil_layer_state), dimension(:), allocatable :: layers
   end type
 
-  type(material_region), allocatable :: materials(:)
-  type(soil_profile_state), allocatable :: soil_profiles(:)
-  integer, allocatable :: element_material_index(:)
+  type(material_region), dimension(:), allocatable :: materials
+  type(soil_profile_state), dimension(:), allocatable :: soil_profiles
+  integer(kind=ikind), dimension(:), allocatable :: element_material_index
   logical :: configured_materials = .false.
-  real(kind=rkind), allocatable :: canopy_water(:), snow_water(:)
-  real(kind=rkind), allocatable :: canopy_hist(:,:), swe_hist(:,:), dCanopy(:,:), dSnow(:,:)
-  real(kind=rkind), allocatable :: canopy_et(:,:), snowfall(:,:), snowmelt(:,:), liquid_input(:,:), throughfall(:,:)
+  real(kind=rkind), dimension(:), allocatable :: canopy_water, snow_water
+  real(kind=rkind), dimension(:,:), allocatable :: canopy_hist, swe_hist, dCanopy, dSnow
+  real(kind=rkind), dimension(:,:), allocatable :: canopy_et, snowfall, snowmelt, liquid_input, throughfall
 
-  real(kind=rkind), allocatable :: precip(:), qinter(:,:), qout(:,:)
-  real(kind=rkind), allocatable :: conduct(:), G(:)
-  real(kind=rkind), allocatable :: Tmax(:), Tmin(:), Tmean(:)
-  real(kind=rkind), allocatable :: RHmax(:), RHmin(:), uz(:), pet_daily(:,:)
+  real(kind=rkind), dimension(:), allocatable :: precip
+  real(kind=rkind), dimension(:,:), allocatable :: qinter, qout
+  real(kind=rkind), dimension(:), allocatable :: conduct, G
+  real(kind=rkind), dimension(:), allocatable :: Tmax, Tmin, Tmean
+  real(kind=rkind), dimension(:), allocatable :: RHmax, RHmin, uz
+  real(kind=rkind), dimension(:,:), allocatable :: pet_daily
 
-  real(kind=rkind), allocatable :: Qin_result(:,:), Qout_result(:,:)
-  real(kind=rkind), allocatable :: Overflow_result(:,:), Storage_result(:,:)
-  real(kind=rkind), allocatable :: outlet_Q_m3s(:)
-  real(kind=rkind), allocatable :: deltas(:,:)
-  real(kind=rkind), allocatable :: total_deltaS(:,:)
+  real(kind=rkind), dimension(:,:), allocatable :: Qin_result, Qout_result
+  real(kind=rkind), dimension(:,:), allocatable :: Overflow_result, Storage_result
+  real(kind=rkind), dimension(:), allocatable :: outlet_Q_m3s
+  real(kind=rkind), dimension(:,:), allocatable :: deltas
+  real(kind=rkind), dimension(:,:), allocatable :: total_deltaS
 
-  integer, parameter :: terminal = 6
+  integer(kind=ikind), parameter :: terminal = 6
 
   type(smartarray_real) :: timestamps
 
-  integer(kind=ikind), allocatable :: upstream_count(:)
-  integer(kind=ikind), allocatable :: upstream_list(:,:)
-  real(kind=rkind), allocatable :: upstream_share(:,:), flow_share(:,:)
+  integer(kind=ikind), dimension(:), allocatable :: upstream_count
+  integer(kind=ikind), dimension(:,:), allocatable :: upstream_list
+  real(kind=rkind), dimension(:,:), allocatable :: upstream_share, flow_share
 
   type, public :: configuration
-    character(len=1)    :: run_dual
-    character(len=1)    :: damped_newton
-    integer(1)          :: dimen = 2
+    character(len=1) :: run_dual
+    character(len=1) :: damped_newton
+    integer(kind=1) :: dimen = 2
     integer(kind=ikind) :: mesh_type
-    logical             :: adapt_observe
-    logical             :: run_from_backup
+    logical :: adapt_observe
+    logical :: run_from_backup
     integer(kind=ikind) :: fnc_method
-    real(kind=rkind)    :: fnc_discr_length
+    real(kind=rkind) :: fnc_discr_length
     integer(kind=ikind) :: it_method
-    character(len=256)  :: name
+    character(len=256) :: name
     character(len=4096) :: fullname
-    logical             :: rotsym = .false.
-    logical             :: check4mass = .false.
+    logical :: rotsym = .false.
+    logical :: check4mass = .false.
   end type configuration
 
   type(configuration), public :: drutes_config
 
-  real(kind=rkind), allocatable :: storage(:)
-  real(kind=rkind), allocatable :: capacity(:)
-  real(kind=rkind), allocatable :: outlet_Q(:)
+  real(kind=rkind), dimension(:), allocatable :: storage
+  real(kind=rkind), dimension(:), allocatable :: capacity
+  real(kind=rkind), dimension(:), allocatable :: outlet_Q
 
-  integer(kind=ikind), allocatable :: downstream(:)
-  integer(kind=ikind), allocatable :: flow_order(:)
+  integer(kind=ikind), dimension(:), allocatable :: downstream
+  integer(kind=ikind), dimension(:), allocatable :: flow_order
 
   integer(kind=ikind) :: nsteps = 0
 
@@ -180,19 +181,19 @@ module globals
   ! ============================================================
 
   ! Storages [mm]
-  real(kind=rkind), allocatable :: Ssurf(:), Ssoil(:), Ssub(:), Sgw(:)
+  real(kind=rkind), dimension(:), allocatable :: Ssurf, Ssoil, Ssub, Sgw
 
   ! Fluxes [mm/timestep]
-  real(kind=rkind), allocatable :: Pm(:,:), E_m(:,:), If_m(:,:)
-  real(kind=rkind), allocatable :: q1(:,:), q2(:,:), q3(:,:), pc(:,:), bf(:,:)
+  real(kind=rkind), dimension(:,:), allocatable :: Pm, E_m, If_m
+  real(kind=rkind), dimension(:,:), allocatable :: q1, q2, q3, pc, bf
 
-  real(kind=rkind), allocatable :: recharge(:,:), E_soil(:,:), E_surf(:,:), local_residual(:,:)
+  real(kind=rkind), dimension(:,:), allocatable :: recharge, E_soil, E_surf, local_residual
 
   ! ODE increments [mm/timestep]
-  real(kind=rkind), allocatable :: dSsurf(:,:), dSsoil(:,:), dSsub(:,:), dSgw(:,:)
+  real(kind=rkind), dimension(:,:), allocatable :: dSsurf, dSsoil, dSsub, dSgw
 
   ! Storage histories [mm]
-  real(kind=rkind), allocatable :: Ssurf_hist(:,:), Ssoil_hist(:,:), Ssub_hist(:,:), Sgw_hist(:,:)
+  real(kind=rkind), dimension(:,:), allocatable :: Ssurf_hist, Ssoil_hist, Ssub_hist, Sgw_hist
 
   type :: meteodata_str
   type(smartarray_real) :: time

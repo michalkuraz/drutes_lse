@@ -1,5 +1,5 @@
 module model_config
-  use typy, only: rkind
+  use typy, only: ikind, rkind
   use readtools, only: next_conf_record, require_conf_record, conf_error
   use, intrinsic :: iso_fortran_env, only: iostat_end, iostat_eor
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
@@ -21,10 +21,11 @@ module model_config
 contains
 
   subroutine read_terrain_config(dem_file)
+
     character(len=*), intent(out) :: dem_file
     character(len=4096) :: line
     character(len=512) :: message
-    integer :: unit, status, line_number
+    integer(kind=ikind) :: unit, status, line_number
     logical :: exists
 
     dem_file = ''
@@ -49,11 +50,12 @@ contains
   end subroutine
 
   subroutine read_run_config(config)
+
     type(run_configuration), intent(out) :: config
     character(len=4096) :: line
     character(len=512) :: message
     character(len=16) :: mode
-    integer :: unit, status, line_number
+    integer(kind=ikind) :: unit, status, line_number
     logical :: exists
 
     config = run_configuration()

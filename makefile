@@ -2,7 +2,7 @@
 
 
 FC     = gfortran
-FFLAGS = -fimplicit-none  -fcoarray=single -fbounds-check -fbacktrace -g -g3 -fdefault-real-8 -O0 -finit-real=nan -Wsurprising
+FFLAGS = -std=f2018 -fimplicit-none -fcoarray=single -fbounds-check -fbacktrace -g -g3 -fdefault-real-8 -O0 -finit-real=nan -Wsurprising
 FFLAGS += -Werror=line-truncation
 
 OBJS = typy.o smartarray.o globals.o core_tools.o debug_tools.o readtools.o printtools.o tools.o \

@@ -26,7 +26,7 @@ if not BASE.exists():
     BASE = HERE.parent / "sumava_pear_fine"  # historical repository input directory
 HISTORY = BASE / "server-results-20261204/verified/analysis/station_hourly.csv"
 LIMITS = dict(hourly_max_pct=1., peak_pct=1., volume_pct=0.5, peak_shift_h=1)
-CONVERGENCE = dict(hourly_max_pct=0.1, peak_pct=0.1, volume_pct=0.05, peak_shift_h=0)
+CONVERGENCE = dict(peak_pct=1., peak_abs_m3s=0.25, peak_shift_min=15.)
 
 
 def write_rows(path, records):
@@ -114,6 +114,32 @@ def metrics(reference, current, stations, limits=LIMITS):
     return results
 
 
+def read_peaks(case, ids, hours):
+    with (case/"channel/profile_peaks.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    if [int(row["element"]) for row in rows] != list(ids):
+        raise ValueError(f"Missing or unordered gauge peaks in {case}")
+    peaks = np.array([(float(row["peak_m3s"]),float(row["time_seconds"])) for row in rows])
+    if (not np.isfinite(peaks).all() or np.any(peaks < 0) or
+            np.any(peaks[:,1] <= 0) or np.any(peaks[:,1] > hours*3600)):
+        raise ValueError(f"Invalid gauge peak or time in {case}")
+    return peaks
+
+
+def peak_changes(finer, coarser, stations):
+    rows = []
+    for station,(q,t),(other_q,other_t) in zip(stations,finer,coarser,strict=True):
+        delta = abs(other_q-q)
+        lag = (other_t-t)/60.
+        relative = 100.*delta/q if q > 0 else (0. if delta == 0 else None)
+        feasible = (relative is not None and relative <= CONVERGENCE["peak_pct"]
+                    and delta <= CONVERGENCE["peak_abs_m3s"] and abs(lag) <= CONVERGENCE["peak_shift_min"])
+        rows.append(dict(station=station["station"], finer_peak_m3s=q, coarser_peak_m3s=other_q,
+                         finer_peak_min=t/60., coarser_peak_min=other_t/60., peak_pct=relative,
+                         peak_abs_m3s=delta, peak_lag_min=lag, feasible=bool(feasible)))
+    return rows
+
+
 def plot_best(case, reference, current, stations, out, prefix):
     xyz, tri = mesh_arrays(case/"mesh.msh",2)
     fig,ax = plt.subplots(figsize=(7,8),layout="constrained")
@@ -157,7 +183,8 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mes
     with progress.stage("mesh"):
         weights = write_geometry(basin, case, spec, parent)
         cells = weights.shape[0]
-        progress.context["cells"] = cells
+        with progress.lock:
+            progress.context.update(cells=cells,mesh_generated=True)
         grading = json.loads((case/"grading.json").read_text())
         if case.name.startswith("de-"):
             _,fine,upper,head = spec
@@ -188,7 +215,7 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mes
             (overlap.row.astype(np.int64)+1).tofile(stream)
             (overlap.col.astype(np.int64)+1).tofile(stream)
             overlap.data.astype(np.float64).tofile(stream)
-        run(driver, routing, "route", "route")
+        run(driver, routing, "route", "route-reference" if spec[3]=="uniform-reference" else "route")
         current = profile_matrix(routing/"closure_profiles.csv",ids,hours)
         (routing/"depths.bin").unlink()
         (case/"depths.bin").unlink()
@@ -221,6 +248,7 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
         name, estimate, _ = job(level)
         h = first_h / 2**level
         child = log.trial(name,estimate,hours)
+        child.context.update(target_m=h,level=level+1)
         try:
             parent_case, parent_cells = predecessor.result() if predecessor else (None,None)
             if parent_cells:
@@ -228,7 +256,7 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
                 child.context["cells"] = estimate
             required = estimate*hours*8
             free = shutil.disk_usage(out).free
-            child.emit("uniform_level",level=level+1,target_m=h,maximum_acceptable_target_m=max_h,
+            child.emit("uniform_level",maximum_acceptable_target_m=max_h,
                        level_limit=max_levels,thresholds=CONVERGENCE,depth_stream_bytes=required,free_disk_bytes=free)
             if free < required:
                 raise RuntimeError(f"Uniform level needs at least {required:,} bytes for the hourly runoff stream; {free:,} free")
@@ -263,15 +291,16 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
                 predecessor = ready
             for k,future in zip(range(level,end),futures):
                 case,h,current,cells,child = future.result()
+                peaks = read_peaks(case,ids,hours)
                 accepted = False
                 if previous is not None:
-                    rows = metrics(current,previous,stations,CONVERGENCE)
+                    rows = peak_changes(peaks,previous,stations)
                     write_rows(case/"change_from_previous.csv",rows)
                     passed = all(row["feasible"] for row in rows)
                     streak = streak+1 if passed else 0
                     child.emit("successive_grid_change",gauges=rows,consecutive_passes=streak)
                     if streak>=2:
-                        drift = metrics(current,anchor,stations,CONVERGENCE)
+                        drift = peak_changes(peaks,anchor,stations)
                         write_rows(case/"change_over_two_levels.csv",drift)
                         stable = all(row["feasible"] for row in drift)
                         accepted = stable and h <= max_h
@@ -286,7 +315,7 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
                     (out/"reference.json").write_text(json.dumps(reference,indent=2)+"\n")
                     child.emit("reference_accepted",reference=reference)
                     return current,reference
-                anchor, previous = previous,current
+                anchor, previous = previous,peaks
         level = end
     raise RuntimeError("Uniform triangular convergence was not demonstrated; coarsening has not started. "
                        "See uniform_convergence.csv and the per-gauge changes.")

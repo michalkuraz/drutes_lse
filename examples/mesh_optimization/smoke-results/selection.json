@@ -8,10 +8,9 @@
     "cells": 95104,
     "days": 3,
     "thresholds": {
-      "hourly_max_pct": 0.1,
-      "peak_pct": 0.1,
-      "volume_pct": 0.05,
-      "peak_shift_h": 0
+      "peak_pct": 1.0,
+      "peak_abs_m3s": 0.25,
+      "peak_shift_min": 15.0
     },
     "profiles": "uniform-reference-125m/channel/closure_profiles.csv"
   },

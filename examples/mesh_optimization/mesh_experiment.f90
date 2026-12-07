@@ -7,7 +7,7 @@ program mesh_experiment
   use model_config, only: run_configuration, read_run_config, profile_elements, discharge_only
   use material_config, only: init_materials
   use solver, only: update_storage_odes
-  use routing, only: read_routing_config, init_flow_topology, route_mrm, routing_storage_volume
+  use routing, only: read_routing_config, init_flow_topology, route_mrm, routing_storage_volume, profile_peaks
   use printtools, only: start_run_log, finish_run_log
   use ieee_arithmetic, only: ieee_is_finite
   use iso_fortran_env, only: output_unit
@@ -26,6 +26,7 @@ program mesh_experiment
   call start_run_log()
   call read_run_config(config)
   if (.not. discharge_only) error stop 'The experiment requires compact output mode'
+  call report_activity('reading mesh')
   call read_mesh(config%mesh_file)
   call compute_areas()
   call compute_avgalt()
@@ -34,7 +35,7 @@ program mesh_experiment
   select case (mode)
   case ('land')
     call calculate_runoff()
-  case ('route')
+  case ('route', 'route-reference')
     call calculate_profiles()
   case default
     error stop 'Expected land or route'
@@ -47,9 +48,12 @@ contains
 
     integer(kind=ikind) :: step, unit
 
+    call report_activity('computing slopes and materials')
     call compute_element_slopes()
     call init_materials(config%material_file)
+    call report_activity('loading weather and initializing hydrology')
     call init_hydro(.false., 0_ikind, config%meteo_file)
+    call report_activity('solving hourly land runoff')
     open(newunit=unit, file='depths.bin', access='stream', form='unformatted', status='replace')
     do step = 1, n_steps
       call update_storage_odes(step, 1_ikind, 0_ikind)
@@ -63,6 +67,7 @@ contains
   subroutine calculate_profiles()
 
     type(overlap_map) :: map
+    type(profile_peaks) :: peaks
     integer(kind=ikind) :: unit, depths, profiles, step, k, cell, file_size
     real(kind=rkind) :: outlet(4), stored, previous, residual
     real(kind=rkind), dimension(:,:), allocatable :: volumes
@@ -85,6 +90,12 @@ contains
     open(newunit=depths, file='depths.bin', access='stream', form='unformatted', status='old')
     open(newunit=profiles, file='closure_profiles.csv', status='replace')
     write(profiles,'(A)') 'hour_ending,element,discharge_m3s'
+    if (mode == 'route-reference') then
+      peaks%element = profile_elements
+      allocate(peaks%discharge(size(profile_elements)), source=-huge(0.0_rkind))
+      allocate(peaks%time_seconds(size(profile_elements)), source=0.0_rkind)
+    end if
+    call report_activity('routing hourly runoff')
     previous = 0.0_rkind
     do step = 1, map%hours
       read(depths) depth
@@ -93,7 +104,11 @@ contains
         cell = map%reach(k)
         volumes(cell,1) = volumes(cell,1) + depth(map%land(k)) * map%area(k) / 1000.0_rkind
       end do
-      call route_mrm(volumes, incoming, outgoing, outlet)
+      if (allocated(peaks%element)) then
+        call route_mrm(volumes, incoming, outgoing, outlet, peaks)
+      else
+        call route_mrm(volumes, incoming, outgoing, outlet)
+      end if
       stored = routing_storage_volume()
       residual = previous + sum(volumes) - stored - sum(outlet)
       if (.not. ieee_is_finite(residual) .or. abs(residual) > 1.0e-9_rkind * max(1.0_rkind, previous + sum(volumes))) &
@@ -107,8 +122,25 @@ contains
     end do
     close(depths)
     close(profiles)
+    if (allocated(peaks%element)) then
+      open(newunit=unit, file='profile_peaks.csv', status='replace')
+      write(unit,'(A)') 'element,peak_m3s,time_seconds'
+      do k = 1, size(peaks%element)
+        write(unit,'(I0,2(",",ES24.16E3))') peaks%element(k), peaks%discharge(k), peaks%time_seconds(k)
+      end do
+      close(unit)
+    end if
 
   end subroutine
+
+  subroutine report_activity(activity)
+
+    character(len=*), intent(in) :: activity
+
+    write(output_unit,'(2A)') 'activity=', activity
+    flush(output_unit)
+
+  end subroutine report_activity
 
   subroutine report_hour(step, hours)
 

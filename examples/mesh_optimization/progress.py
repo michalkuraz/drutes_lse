@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 PHASES = ("mesh", "weather", "land", "route")
+STATUS_INTERVAL = 300
 
 
 class Progress:
@@ -33,6 +34,8 @@ class Progress:
             raise ValueError("MESH_WORKERS must be between 1 and 10")
         self.schedule = {}
         self.jobs = {}
+        self.active = {}
+        self.last_status = {"at": time.monotonic()}
 
     def trial(self, name, cells, hours):
         with self.lock:
@@ -78,19 +81,51 @@ class Progress:
             seconds += max(loads)
         return round(seconds)
 
+    def stage_status(self):
+        elapsed = time.monotonic()-self.phase_start
+        state = dict(stage=self.phase,stage_elapsed_s=round(elapsed,1),**self.context)
+        if self.driver_log and self.driver_log.exists():
+            with self.driver_log.open("rb") as stream:
+                stream.seek(max(0,stream.seek(0,2)-2048))
+                tail = stream.read()
+            hours = re.findall(rb"simulated_hour=(\d+)/(\d+)",tail)
+            activities = re.findall(rb"^activity=([^\r\n]+)",tail,re.M)
+            if activities:
+                state["activity"] = activities[-1].decode(errors="replace")
+            if hours:
+                step,total = map(int,hours[-1])
+                state.update(completed_hours=step,stage_eta_s=round(elapsed*(total-step)/step))
+        return state
+
+    @staticmethod
+    def describe(state):
+        fields = [state.get("trial",""),state["stage"]]
+        if "target_m" in state:
+            fields.append(f"h={state['target_m']:g}m")
+        if "cells" in state:
+            label = "estimated_cells" if state["stage"] in ("queued","mesh") and not state.get("mesh_generated") else "cells"
+            fields.append(f"{label}={state['cells']:,}")
+        if "activity" in state:
+            fields.append(state["activity"])
+        if "completed_hours" in state:
+            fields.append(f"hour={state['completed_hours']}/{state['simulation_hours']}")
+            fields.append(f"stage_eta={state['stage_eta_s']}s")
+        fields.append(f"elapsed={state['stage_elapsed_s']:.0f}s")
+        return " ".join(filter(None,fields))
+
+    def report_active(self):
+        with self.lock:
+            now = time.monotonic()
+            if not self.active or now-self.last_status["at"] < STATUS_INTERVAL:
+                return
+            self.last_status["at"] = now
+            stages = [worker.stage_status() for worker in self.active.values()]
+            self.emit("progress",running=stages)
+
     def emit(self, event, **details):
         with self.lock:
-            elapsed = time.monotonic()-self.phase_start
             row = dict(utc=datetime.now(timezone.utc).isoformat(timespec="seconds"), event=event,
-                       elapsed_s=round(time.time()-self.started,1), stage=self.phase,
-                       stage_elapsed_s=round(elapsed,1), **self.context)
-            if self.driver_log and self.driver_log.exists():
-                with self.driver_log.open("rb") as stream:
-                    stream.seek(max(0,stream.seek(0,2)-2048))
-                    hours = re.findall(rb"simulated_hour=(\d+)/(\d+)",stream.read())
-                if hours:
-                    step,total = map(int,hours[-1])
-                    row.update(completed_hours=step,stage_eta_s=round(elapsed*(total-step)/step))
+                       elapsed_s=round(time.time()-self.started,1), **self.stage_status())
             if self.phase in PHASES and "trial" in self.context:
                 name = self.context["trial"]
                 if event == "stage_finished" and self.phase=="route":
@@ -106,16 +141,26 @@ class Progress:
             row.update(details)
             with self.path.open("a",encoding="utf-8") as stream:
                 print(json.dumps(row,allow_nan=False),file=stream,flush=True)
-            print(f"{row['utc']} {event} {self.context.get('trial','')} {self.phase}",flush=True)
+            message = " | ".join(self.describe(state) for state in details["running"]) if event=="progress" else self.describe(row)
+            if "gauges" in details:
+                failed = [g["station"] for g in details["gauges"] if not g["feasible"]]
+                message += " failed_gauges="+(",".join(failed) or "none")
+            if "accepted" in details:
+                message += f" accepted={details['accepted']}"
+            if "reason" in details:
+                message += " "+str(details["reason"])
+            print(f"{row['utc']} {event} {message}",flush=True)
 
     @contextmanager
     def stage(self, name, driver_log=None):
-        self.phase, self.phase_start, self.driver_log = name, time.monotonic(), driver_log
-        self.emit("stage_started")
+        with self.lock:
+            self.phase, self.phase_start, self.driver_log = name, time.monotonic(), driver_log
+            self.active[id(self)] = self
+            self.emit("stage_started")
         stop = threading.Event()
         def heartbeat():
-            while not stop.wait(30):
-                self.emit("heartbeat")
+            while not stop.wait(STATUS_INTERVAL):
+                self.report_active()
         thread = threading.Thread(target=heartbeat,daemon=True)
         thread.start()
         try:
@@ -132,7 +177,9 @@ class Progress:
         finally:
             stop.set()
             thread.join()
-            self.driver_log = None
+            with self.lock:
+                self.active.pop(id(self))
+                self.driver_log = None
 
 
 if __name__=="__main__":

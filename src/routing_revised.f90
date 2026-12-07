@@ -12,6 +12,13 @@ module routing
   public :: open_runoff_input, close_runoff_input, unit_hydrograph_enabled, external_runoff_enabled
 
   public :: node_discharge_field, route_mrm, routing_storage_volume
+  public :: profile_peaks
+
+  type :: profile_peaks
+    integer(kind=ikind), dimension(:), allocatable :: element
+    real(kind=rkind), dimension(:), allocatable :: discharge, time_seconds
+    real(kind=rkind) :: elapsed_seconds = 0.0_rkind
+  end type profile_peaks
 
   type :: mrm_state
     logical :: enabled = .false., shared = .false.
@@ -674,16 +681,18 @@ contains
   end function node_discharge_field
 
 
-  subroutine route_mrm(local_volume, inflows, outflows, outlet_volume)
+  subroutine route_mrm(local_volume, inflows, outflows, outlet_volume, peaks)
 
     real(kind=rkind), dimension(:,:), intent(in) :: local_volume
     real(kind=rkind), dimension(:), intent(out) :: inflows, outflows
     real(kind=rkind), dimension(4), intent(out) :: outlet_volume
+    type(profile_peaks), optional, intent(inout) :: peaks
     real(kind=rkind), dimension(4, size(inflows)) :: incoming, lateral
     real(kind=rkind), dimension(4) :: inlet, released
     real(kind=rkind) :: weight, half_step
     integer(kind=ikind) :: i, el, receiver
-    integer(kind=ikind) :: substep
+    integer(kind=ikind) :: substep, gauge
+    real(kind=rkind) :: discharge
 
     inflows = 0.0_rkind
     outflows = 0.0_rkind
@@ -717,6 +726,18 @@ contains
         inflows(el) = inflows(el) + sum(incoming(:,el)) * mrm%step_seconds
         outflows(el) = outflows(el) + sum(released) * mrm%step_seconds
       end do
+      if (present(peaks)) then
+        do gauge = 1, size(peaks%element)
+          el = peaks%element(gauge)
+          discharge = sum(incoming(:,el) + lateral(:,el))
+          if (.not. ieee_is_finite(discharge)) error stop 'Nonfinite gauge discharge'
+          if (discharge > peaks%discharge(gauge)) then
+            peaks%discharge(gauge) = discharge
+            peaks%time_seconds(gauge) = peaks%elapsed_seconds + substep * mrm%step_seconds
+          end if
+        end do
+      end if
     end do
+    if (present(peaks)) peaks%elapsed_seconds = peaks%elapsed_seconds + dt_seconds
   end subroutine route_mrm
 end module routing

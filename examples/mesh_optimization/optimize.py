@@ -122,14 +122,20 @@ def designs(smoke):
 def plot_best(case, reference, current, stations, out, prefix):
     xyz, tri = mesh_arrays(case/"mesh.msh",2)
     fig,ax = plt.subplots(figsize=(7,8),layout="constrained")
-    ax.triplot(xyz[:,0]/1000, xyz[:,1]/1000, tri, lw=.35, color="0.55")
-    for zone in json.loads((case/"zones.json").read_text())["zones"]:
-        polygon = shape(zone["geometry"])
+    a,b,c = xyz[tri,:2].transpose(1,0,2)
+    twice_area = np.abs((b[:,0]-a[:,0])*(c[:,1]-a[:,1])-(b[:,1]-a[:,1])*(c[:,0]-a[:,0]))
+    lengths = np.sqrt(2*twice_area/np.sqrt(3))
+    colors = ax.tripcolor(xyz[:,0]/1000, xyz[:,1]/1000, tri, facecolors=lengths, cmap="viridis",
+                          edgecolors="0.25", linewidth=.22)
+    fig.colorbar(colors, ax=ax, shrink=.7, label="Area-equivalent triangle edge length (m)")
+    zones = json.loads((case/"zones.json").read_text())["zones"]
+    if len(zones)>1:
+        polygon = shape(min(zones,key=lambda z:z["target_m"])["geometry"])
         parts = [polygon] if polygon.geom_type == "Polygon" else polygon.geoms
         for part in parts:
             for ring in [part.exterior,*part.interiors]:
                 xy = np.array(ring.coords)/1000
-                ax.plot(*xy.T, color="#287767", lw=.85)
+                ax.plot(*xy.T, color="white", lw=.8, linestyle="--")
     for station in stations:
         x,y = float(station["easting_m"])/1000,float(station["northing_m"])/1000
         ax.plot(x,y,"o",ms=4,color="#aa3827")
@@ -195,7 +201,9 @@ def experiment(mode, out):
             np.testing.assert_allclose(current, reference, rtol=2e-10, atol=1e-10)
         result = metrics(reference,current,stations)
         write_rows(case/"gauge_metrics.csv",result)
-        ranked.append(dict(mesh=name,cells=weights.shape[0],feasible=all(m["feasible"] for m in result),
+        grading = json.loads((case/"grading.json").read_text())
+        ranked.append(dict(mesh=name,cells=weights.shape[0],feasible=grading["over_limit"]==0 and all(m["feasible"] for m in result),
+                           max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
                            **{key:max(m[key] for m in result) for key in LIMITS}))
         write_rows(out/"candidates.csv",ranked)
         print(ranked[-1],flush=True)

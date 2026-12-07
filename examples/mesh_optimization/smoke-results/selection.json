@@ -12,20 +12,24 @@
   },
   "best_tested": {
     "mesh": "uniform-6000",
-    "cells": 203,
+    "cells": 837,
     "feasible": true,
-    "hourly_max_pct": 0.003890598805447832,
-    "peak_pct": 0.0001548798919573026,
-    "volume_pct": 0.00039687924813236464,
+    "max_neighbour_ratio": 1.4661098978157783,
+    "edges_over_limit": 0,
+    "hourly_max_pct": 0.0009789207178665818,
+    "peak_pct": 2.0374879978445704e-05,
+    "volume_pct": 4.8842989786024305e-05,
     "peak_shift_h": 0
   },
   "best_zoned": {
     "mesh": "graded-3000-750-25-both",
-    "cells": 1084,
+    "cells": 2148,
     "feasible": true,
-    "hourly_max_pct": 0.0006362231365933086,
-    "peak_pct": 1.499677802503725e-05,
-    "volume_pct": 2.7070369801318606e-05,
+    "max_neighbour_ratio": 1.4691222438497014,
+    "edges_over_limit": 0,
+    "hourly_max_pct": 0.0008042812388831659,
+    "peak_pct": 6.341664797505902e-06,
+    "volume_pct": 2.0485649032675468e-05,
     "peak_shift_h": 0
   }
 }

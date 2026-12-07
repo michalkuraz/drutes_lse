@@ -1,12 +1,72 @@
 """Gmsh zoning, terrain interpolation and conservative land-to-channel overlays."""
 import json
 import subprocess
-from pathlib import Path
 
 import numpy as np
 import shapely as shp
 from scipy.sparse import csr_matrix
 from shapely.geometry import mapping
+
+
+MAX_SIZE_GRADIENT = 0.20
+MAX_NEIGHBOUR_RATIO = 1.50
+# Linear interpolation on the two right triangles can combine two axial slopes.
+DISTANCE_SLOPE = MAX_SIZE_GRADIENT / np.sqrt(2)
+
+
+def background_mesh(basin, fine_core, fine, coarse):
+    offsets = np.array([(0,0), (500,0), (0,500), (500,500)])
+    origins = (basin.tiles[:,None,:] + offsets).reshape(-1,2)
+    corners = origins[:,None,:] + np.array([(0,0),(500,0),(500,500),(0,500)])
+    xy, ids = np.unique(corners.reshape(-1,2), axis=0, return_inverse=True)
+    triangles = ids.reshape(-1,4)[:,[0,1,2,0,2,3]].reshape(-1,3)
+    h = np.full(len(xy), float(coarse))
+    if fine_core is not None:
+        distance = shp.distance(shp.points(xy), fine_core)
+        h = np.minimum(h, fine + DISTANCE_SLOPE * distance)
+    # Short watershed segments constrain the achievable boundary element size.
+    for polygon in shp.get_parts(basin.outline):
+        for ring in [polygon.exterior, *polygon.interiors]:
+            vertices = np.asarray(ring.coords)[:-1]
+            lengths = np.linalg.norm(np.roll(vertices,-1,axis=0)-vertices,axis=1)
+            for point, length in zip(vertices, np.minimum(lengths,np.roll(lengths,1))):
+                h = np.minimum(h, length + DISTANCE_SLOPE*np.linalg.norm(xy-point,axis=1))
+    return xy, triangles, h
+
+
+def write_background(path, xy, triangles, h):
+    with path.open("w") as out:
+        print('View "Continuous target edge length (m)" {', file=out)
+        for vertices in triangles:
+            coordinates = ",".join(f"{x},{y},0" for x,y in xy[vertices])
+            sizes = ",".join(f"{v:.15g}" for v in h[vertices])
+            print(f"ST({coordinates}){{{sizes}}};", file=out)
+        print("};", file=out)
+
+
+def check_neighbours(xy, tri, outline):
+    a,b,c = xy[tri].transpose(1,0,2)
+    area = np.abs((b[:,0]-a[:,0])*(c[:,1]-a[:,1]) - (b[:,1]-a[:,1])*(c[:,0]-a[:,0]))/2
+    if not np.all(area > 0):
+        raise ValueError("Degenerate triangle in Gmsh mesh")
+    h = np.sqrt(4*area/np.sqrt(3))
+    edges = np.sort(tri[:,[[0,1],[1,2],[2,0]]].reshape(-1,2),axis=1)
+    unique, edge_id, count = np.unique(edges, axis=0, return_inverse=True, return_counts=True)
+    order = np.argsort(edge_id.ravel(),kind="stable")
+    first = np.cumsum(count)-count
+    boundary = shp.linestrings(xy[unique[count==1]])
+    if np.any(count>2) or not np.all(shp.covered_by(boundary, outline.boundary.buffer(1e-5))):
+        raise ValueError("Nonconforming edge or open interior edge in Gmsh mesh")
+    start = first[count==2]
+    left, right = order[start]//3, order[start+1]//3
+    large = np.where(h[left]>h[right],left,right)
+    small = np.where(large==left,right,left)
+    ratio = h[large]/h[small]
+    bad = ratio > MAX_NEIGHBOUR_RATIO + 1e-10
+    stats = dict(max_neighbour_ratio=float(ratio.max()), p95_neighbour_ratio=float(np.quantile(ratio,.95)),
+                 interior_edges=len(ratio), over_limit=int(bad.sum()), ratio_limit=MAX_NEIGHBOUR_RATIO)
+    rejected = large[bad]
+    return stats, (a[rejected]+b[rejected]+c[rejected])/3, h[small[bad]]
 
 
 def mesh_arrays(path, kind):
@@ -95,7 +155,8 @@ def write_geometry(basin, case, spec):
     for size in np.unique(sizes):
         polygon = shp.union_all(basin.tile_boxes[sizes == size]).simplify(0)
         zones.append(dict(target_m=int(size), geometry=mapping(polygon)))
-    (case/"zones.json").write_text(json.dumps(dict(crs="EPSG:32633", zones=zones))+"\n")
+    (case/"zones.json").write_text(json.dumps(dict(crs="EPSG:32633", zones=zones,
+        max_target_gradient=MAX_SIZE_GRADIENT, distance_slope=DISTANCE_SLOPE))+"\n")
     geo = ["Mesh.MshFileVersion=2.2;", "Mesh.Binary=0;", "Mesh.ElementOrder=1;", "Mesh.Algorithm=6;",
            "Mesh.MeshSizeExtendFromBoundary=0;", "Mesh.MeshSizeFromPoints=0;", "Mesh.MeshSizeFromCurvature=0;"]
     points, edges, loops, surfaces = {}, {}, [], []
@@ -125,19 +186,33 @@ def write_geometry(basin, case, spec):
     if aligned:
         geo.extend(['Transfinite Curve "*" = 2;', 'Transfinite Surface "*";'])
     else:
-        with (case/"sizes.pos").open("w") as out:
-            print('View "target edge length (m)" {', file=out)
-            for (x,y), size in zip(basin.tiles, sizes):
-                for a,b,c in (((x,y),(x+1000,y),(x+1000,y+1000)), ((x,y),(x+1000,y+1000),(x,y+1000))):
-                    print(f"ST({a[0]},{a[1]},0,{b[0]},{b[1]},0,{c[0]},{c[1]},0){{{size},{size},{size}}};", file=out)
-            print("};", file=out)
+        core = shp.union_all(basin.tile_boxes[mask]) if np.any(mask) else None
+        field_xy, field_tri, h = background_mesh(basin, core, fine, coarse)
         geo.extend(['Merge "sizes.pos";', 'Background Mesh View[0];', f'Mesh.MeshSizeMax={coarse};'])
     geo.append(f"Physical Surface(1)={{{','.join(map(str,surfaces))}}};")
     (case/"mesh.geo").write_text("\n".join(geo)+"\n")
-    with (case/"gmsh.log").open("w") as log:
-        subprocess.run(["gmsh","mesh.geo","-2","-nt","1","-format","msh2","-o","planar.msh"],
-                       cwd=case, stdout=log, stderr=subprocess.STDOUT, check=True)
-    xyz, tri = mesh_arrays(case/"planar.msh", 2)
+    for attempt in range(1,9):
+        if not aligned:
+            write_background(case/"sizes.pos", field_xy, field_tri, h)
+        with (case/"gmsh.log").open("a") as log:
+            subprocess.run(["gmsh","mesh.geo","-2","-nt","1","-format","msh2","-o","planar.msh"],
+                           cwd=case, stdout=log, stderr=subprocess.STDOUT, check=True)
+        xyz, tri = mesh_arrays(case/"planar.msh", 2)
+        grading, centres, smaller_h = check_neighbours(xyz[:,:2], tri, basin.outline)
+        grading["meshing_passes"] = attempt
+        if not aligned:
+            dx = field_xy[field_tri[:,1:]] - field_xy[field_tri[:,0],None]
+            dh = h[field_tri[:,1:]] - h[field_tri[:,0],None]
+            gradient = np.linalg.solve(dx, dh[:,:,None])[:,:,0]
+            maximum = float(np.linalg.norm(gradient,axis=1).max())
+            if maximum > MAX_SIZE_GRADIENT + 1e-10:
+                raise ValueError(f"Background size gradient exceeds limit: {maximum}")
+            grading["max_target_gradient"] = maximum
+        if grading["over_limit"] == 0 or aligned or attempt == 8:
+            break
+        for centre, target in zip(centres, smaller_h):
+            h = np.minimum(h, .85*target + DISTANCE_SLOPE*np.linalg.norm(field_xy-centre,axis=1))
+    (case/"grading.json").write_text(json.dumps(grading,indent=2)+"\n")
     xyz[:,2] = basin.elevations(xyz[:,:2])
     with (case/"mesh.msh").open("w") as out:
         print("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes", len(xyz), sep="\n", file=out)

@@ -1,6 +1,7 @@
 """Minimize the number of land triangles subject to six hourly gauge constraints."""
 import csv
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -13,12 +14,16 @@ import numpy as np
 from shapely.geometry import shape
 
 from geometry import Basin, mesh_arrays, write_geometry
+from progress import Progress
 
 
 HERE = Path(__file__).resolve().parent
-BASE = HERE.parent / "sumava_pear_fine"
+BASE = HERE.parent / "synthetic_catchment"
+if not BASE.exists():
+    BASE = HERE.parent / "sumava_pear_fine"  # historical repository input directory
 HISTORY = BASE / "server-results-20261204/verified/analysis/station_hourly.csv"
 LIMITS = dict(hourly_max_pct=1., peak_pct=1., volume_pct=0.5, peak_shift_h=1)
+CONVERGENCE = dict(hourly_max_pct=0.1, peak_pct=0.1, volume_pct=0.05, peak_shift_h=0)
 
 
 def write_rows(path, records):
@@ -91,7 +96,7 @@ def check_reference(actual, stations):
             np.testing.assert_allclose(actual[:,i], series, rtol=2e-10, atol=1e-10)
 
 
-def metrics(reference, current, stations):
+def metrics(reference, current, stations, limits=LIMITS):
     results = []
     for station, a, b in zip(stations, reference.T, current.T):
         scale = a.max()
@@ -102,7 +107,7 @@ def metrics(reference, current, stations):
                       volume_pct=100*abs(b.sum()/a.sum()-1),
                       peak_shift_h=int(abs(b.argmax()-a.argmax())))
         results.append(dict(station=station["station"], **errors,
-                            feasible=all(errors[key] <= lim for key,lim in LIMITS.items())))
+                            feasible=all(errors[key] <= lim for key,lim in limits.items())))
     return results
 
 
@@ -140,13 +145,13 @@ def plot_best(case, reference, current, stations, out, prefix):
         x,y = float(station["easting_m"])/1000,float(station["northing_m"])/1000
         ax.plot(x,y,"o",ms=4,color="#aa3827")
         ax.annotate(station["station"],(x,y),xytext=(4,3),textcoords="offset points")
-    ax.set(aspect="equal",xlabel="UTM easting (km)",ylabel="UTM northing (km)",title=f"{case.name} · {len(tri):,} land cells")
+    ax.set(aspect="equal",xlabel="UTM easting (km)",ylabel="UTM northing (km)",title=f"Synthetic catchment · {case.name} · {len(tri):,} cells")
     fig.savefig(out/f"{prefix}_mesh.png",dpi=160)
     plt.close(fig)
     fig,axes = plt.subplots(3,2,figsize=(10,7),sharex=True,layout="constrained")
     for i,ax in enumerate(axes.flat):
         hours = np.arange(1,len(reference)+1)
-        ax.plot(hours,reference[:,i],color="black",label="125 m reference")
+        ax.plot(hours,reference[:,i],color="black",label="Converged triangular reference")
         ax.plot(hours,current[:,i],"--",color="#2b8a78",label="Selected triangles")
         ax.set(title=stations[i]["name"],ylabel="Discharge (m³/s)")
     axes[0,0].legend()
@@ -155,64 +160,136 @@ def plot_best(case, reference, current, stations, out, prefix):
     plt.close(fig)
 
 
-def experiment(mode, out):
-    days = 3 if mode=="smoke" else 61
-    hours = 24*days
-    with (BASE/"stations.csv").open() as f:
-        stations = list(csv.DictReader(f))
-    ids = np.array([int(s["element"]) for s in stations])
-    model, driver = out/"build/nour_model", out/"build/mesh_experiment"
+def simulate(case, spec, basin, weather, ids, driver, progress, parent=None):
     source = BASE/"drutes"
-    basin = Basin(source, stations)
-    weather = load_forcing(source/"weather.csv", days, len(basin.xy))
-    ref = out/"reference"
-    ref.mkdir()
-    shutil.copytree(source/"drutes.conf",ref/"drutes.conf")
-    for name in ("mesh.msh","network.csv"): (ref/name).symlink_to(source/name)
-    if days == 61: (ref/"weather.csv").symlink_to(source/"weather.csv")
-    else: write_weather(ref/"weather.csv", weather)
-    print(f"Building the {days}-day, {len(basin.xy):,}-cell reference",flush=True)
-    run(model, ref, "reference")
-    reference = profile_matrix(ref/"closure_profiles.csv",ids,hours)
-    check_reference(reference,stations)
-    ranked = []
-    for name, spec in designs(mode=="smoke"):
-        print(f"Meshing and testing {name}",flush=True)
-        case = out/name
-        case.mkdir()
-        weights = write_geometry(basin, case, spec)
+    hours = 24*len(weather)
+    case.mkdir()
+    with progress.stage("mesh"):
+        weights = write_geometry(basin, case, spec, parent)
+        cells = weights.shape[0]
+        progress.context["cells"] = cells
+        grading = json.loads((case/"grading.json").read_text())
+        progress.emit("mesh_ready", **grading)
+    with progress.stage("weather"):
         shutil.copytree(source/"drutes.conf", case/"drutes.conf")
         (case/"drutes.conf/output.conf").write_text("profiles_daily\n1\n")
         write_weather(case/"weather.csv", weather, weights)
+    with progress.stage("land",case/"land.log"):
         run(driver, case, "land", "land")
-        routing = case/"channel"
+    routing = case/"channel"
+    with progress.stage("route",routing/"route.log"):
         routing.mkdir()
-        for p in ("mesh.msh","network.csv","drutes.conf"): (routing/p).symlink_to(ref/p)
+        for filename in ("mesh.msh","network.csv","drutes.conf"):
+            (routing/filename).symlink_to(source/filename)
         (routing/"depths.bin").symlink_to(case/"depths.bin")
         overlap = weights.tocoo()
         with (routing/"overlap.bin").open("wb") as stream:
-            np.array([hours,weights.shape[0],weights.nnz],dtype=np.int64).tofile(stream)
+            np.array([hours,cells,weights.nnz],dtype=np.int64).tofile(stream)
             (overlap.row.astype(np.int64)+1).tofile(stream)
             (overlap.col.astype(np.int64)+1).tofile(stream)
             overlap.data.astype(np.float64).tofile(stream)
         run(driver, routing, "route", "route")
         current = profile_matrix(routing/"closure_profiles.csv",ids,hours)
-        if name == "forcing-aligned":
-            np.testing.assert_allclose(current, reference, rtol=2e-10, atol=1e-10)
-        result = metrics(reference,current,stations)
-        write_rows(case/"gauge_metrics.csv",result)
-        grading = json.loads((case/"grading.json").read_text())
-        ranked.append(dict(mesh=name,cells=weights.shape[0],feasible=grading["over_limit"]==0 and all(m["feasible"] for m in result),
-                           max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
-                           **{key:max(m[key] for m in result) for key in LIMITS}))
-        write_rows(out/"candidates.csv",ranked)
-        print(ranked[-1],flush=True)
-        # These two transient streams can be rebuilt from the stored mesh and forcing.
         (routing/"depths.bin").unlink()
         (case/"depths.bin").unlink()
         (routing/"overlap.bin").unlink()
+    return current, cells, grading
+
+
+def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, candidate_counts):
+    # A globally constant Gmsh target followed by four-child refinement of EVERY triangle.
+    first_h = 1000 if smoke else 250
+    limit = os.environ.get("MAX_UNIFORM_LEVELS")
+    max_levels = int(limit) if limit else None
+    if max_levels is not None and max_levels < 3:
+        raise ValueError("MAX_UNIFORM_LEVELS must allow at least three uniform levels")
+    previous = anchor = parent = None
+    streak = 0
+    history = []
+    cells = round(basin.outline.area/(np.sqrt(3)/4*first_h**2))
+    level = 0
+    while max_levels is None or level < max_levels:
+        h = first_h / 2**level
+        case = out/f"uniform-reference-{h:g}m"
+        estimate = cells if level==0 else 4*cells
+        extra_min = 2 if level==0 else max(0,1-streak)
+        remaining_levels = max_levels-level-1 if max_levels is not None else extra_min+1
+        remaining = [estimate*4**k for k in range(1,remaining_levels+1)]
+        log.trial(case.name,estimate,24*len(weather),remaining[:extra_min]+candidate_counts,remaining+candidate_counts)
+        log.context["eta_long_scenario"] = "configured_level_limit" if limit else "one_extra_refinement"
+        required = estimate*24*len(weather)*8
+        free = shutil.disk_usage(out).free
+        log.emit("uniform_level",level=level+1,target_m=h,level_limit=max_levels,thresholds=CONVERGENCE,
+                 depth_stream_bytes=required,free_disk_bytes=free)
+        if free < required:
+            raise RuntimeError(f"Uniform level needs at least {required:,} bytes for the hourly runoff stream; {free:,} free")
+        current, cells, grading = simulate(case,(h,h,0,"uniform-reference"),basin,weather,ids,driver,log,parent)
+        if level and cells != estimate:
+            raise RuntimeError("Uniform refinement did not quadruple the triangle count")
+        if grading["over_limit"]:
+            raise RuntimeError(f"Uniform grid failed the neighbouring size limit at {h:g} m")
+        accepted = False
+        if previous is not None:
+            rows = metrics(current,previous,stations,CONVERGENCE)
+            write_rows(case/"change_from_previous.csv",rows)
+            passed = all(row["feasible"] for row in rows)
+            streak = streak+1 if passed else 0
+            log.emit("successive_grid_change",gauges=rows,consecutive_passes=streak)
+            if streak>=2:
+                drift = metrics(current,anchor,stations,CONVERGENCE)
+                write_rows(case/"change_over_two_levels.csv",drift)
+                accepted = all(row["feasible"] for row in drift)
+                log.emit("two_level_change",gauges=drift,accepted=accepted)
+        history.append(dict(level=level+1,target_m=h,cells=cells,consecutive_passes=streak,accepted=accepted))
+        write_rows(out/"uniform_convergence.csv",history)
+        if accepted:
+            reference = dict(mesh=case.name,target_m=h,cells=cells,days=len(weather),thresholds=CONVERGENCE,
+                             profiles=str((case/"channel/closure_profiles.csv").relative_to(out)))
+            (out/"reference.json").write_text(json.dumps(reference,indent=2)+"\n")
+            log.emit("reference_accepted",reference=reference)
+            return current,reference
+        anchor, previous, parent = previous,current,case
+        level += 1
+    raise RuntimeError("Uniform triangular convergence was not demonstrated; coarsening has not started. "
+                       "See uniform_convergence.csv and the per-gauge changes.")
+
+
+def experiment(mode, out, log):
+    smoke = mode=="smoke"
+    days = 3 if smoke else 61
+    hours = 24*days
+    with log.stage("inputs"):
+        with (BASE/"stations.csv").open() as f:
+            stations = list(csv.DictReader(f))
+        ids = np.array([int(s["element"]) for s in stations])
+        driver = out/"build/mesh_experiment"
+        basin = Basin(BASE/"drutes",stations)
+        weather = load_forcing(BASE/"drutes/weather.csv",days,len(basin.xy))
+        trials = designs(smoke)
+        with (HERE/"smoke-results/server-design-grading.csv").open() as f:
+            counts = {r["mesh"]:int(r["cells"]) for r in csv.DictReader(f)}
+        estimates = [counts.get(name,2148) for name,_ in trials]
+        log.emit("experiment_plan",catchment="synthetic",mode=mode,days=days,coarsening_trials=len(trials),
+                 convergence_thresholds=CONVERGENCE,selection_thresholds=LIMITS)
+    reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,estimates)
+    ranked = []
+    for i,(name,spec) in enumerate(trials):
+        case = out/name
+        log.trial(name,estimates[i],hours,estimates[i+1:],estimates[i+1:])
+        log.emit("coarsening_trial",index=i+1,total=len(trials),reference=reference_info["mesh"])
+        current,cells,grading = simulate(case,spec,basin,weather,ids,driver,log)
+        if name == "forcing-aligned":
+            check_reference(current,stations)  # Independent check on the archived model and routing.
+        result = metrics(reference,current,stations)
+        write_rows(case/"gauge_metrics.csv",result)
+        ranked.append(dict(mesh=name,cells=cells,feasible=cells < reference_info["cells"] and
+                           grading["over_limit"]==0 and all(m["feasible"] for m in result),
+                           max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
+                           **{key:max(m[key] for m in result) for key in LIMITS}))
+        write_rows(out/"candidates.csv",ranked)
+        log.emit("candidate_scored",result=ranked[-1],gauges=result)
     feasible = sorted((r for r in ranked if r["feasible"]),key=lambda r:(r["cells"],r["hourly_max_pct"],r["mesh"]))
-    best = feasible[0]
+    best = feasible[0] if feasible else dict(mesh=reference_info["mesh"],cells=reference_info["cells"])
     graded = next((r for r in feasible if r["mesh"].startswith("graded-")),None)
     case = out/best["mesh"]
     plot_best(case,reference,profile_matrix(case/"channel/closure_profiles.csv",ids,hours),stations,out,"selected")
@@ -220,11 +297,18 @@ def experiment(mode, out):
         graded_case = out/graded["mesh"]
         plot_best(graded_case,reference,profile_matrix(graded_case/"channel/closure_profiles.csv",ids,hours),
                   stations,out,"best_zoned")
-    summary = dict(mode=mode,days=days,reference_cells=len(basin.xy),fixed_channel_reaches=len(basin.xy),
+    summary = dict(mode=mode,days=days,reference=reference_info,fixed_channel_reaches=len(basin.xy),
                    candidates=len(ranked),limits=LIMITS,best_tested=best,best_zoned=graded)
     (out/"selection.json").write_text(json.dumps(summary,indent=2)+"\n")
+    log.emit("completed",selection=summary,eta_remaining_s=0,eta_earliest_s=0,eta_long_scenario_s=0)
     print(json.dumps(summary,indent=2),flush=True)
 
 
 if __name__=="__main__":
-    experiment(sys.argv[1],Path(sys.argv[2]).resolve())
+    out = Path(sys.argv[2]).resolve()
+    progress = Progress(out)
+    try:
+        experiment(sys.argv[1],out,progress)
+    except BaseException as exc:
+        progress.emit("failed",reason=str(exc)[-2000:])
+        raise

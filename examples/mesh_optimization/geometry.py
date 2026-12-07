@@ -4,7 +4,7 @@ import subprocess
 
 import numpy as np
 import shapely as shp
-from scipy.sparse import csr_matrix
+from scipy.sparse import csr_matrix, vstack
 from shapely.geometry import mapping
 
 
@@ -131,19 +131,24 @@ class Basin:
         return z
 
     def overlay(self, xy, triangles):
-        polygons = shp.polygons(xy[triangles])
-        land, reach = self.tree.query(polygons, predicate="intersects")
-        area = shp.area(shp.intersection(polygons[land], self.squares[reach]))
-        keep = area > 0
-        weights = csr_matrix((area[keep], (land[keep], reach[keep])), shape=(len(triangles), len(self.xy)))
-        np.testing.assert_allclose(weights.sum(axis=1).A1, shp.area(polygons), rtol=2e-8, atol=1e-4)
+        blocks = []
+        for start in range(0,len(triangles),8192):
+            polygons = shp.polygons(xy[triangles[start:start+8192]])
+            land, reach = self.tree.query(polygons, predicate="intersects")
+            area = shp.area(shp.intersection(polygons[land], self.squares[reach]))
+            keep = area > 0
+            block = csr_matrix((area[keep], (land[keep], reach[keep])), shape=(len(polygons), len(self.xy)))
+            np.testing.assert_allclose(block.sum(axis=1).A1, shp.area(polygons), rtol=2e-8, atol=1e-4)
+            blocks.append(block)
+        weights = vstack(blocks,format="csr")
         np.testing.assert_allclose(weights.sum(axis=0).A1, 125**2, rtol=2e-8, atol=1e-4)
         return weights
 
 
-def write_geometry(basin, case, spec):
+def write_geometry(basin, case, spec, parent=None):
     coarse, fine, upper, head = spec
     aligned = head == "aligned"
+    uniform = head == "uniform-reference"
     mask = np.zeros(len(basin.tiles), dtype=bool)
     if upper:
         mask |= basin.relief >= np.quantile(basin.relief, 1-upper)
@@ -154,7 +159,7 @@ def write_geometry(basin, case, spec):
     zones = []
     for size in np.unique(sizes):
         polygon = shp.union_all(basin.tile_boxes[sizes == size]).simplify(0)
-        zones.append(dict(target_m=int(size), geometry=mapping(polygon)))
+        zones.append(dict(target_m=float(size), geometry=mapping(polygon)))
     (case/"zones.json").write_text(json.dumps(dict(crs="EPSG:32633", zones=zones,
         max_target_gradient=MAX_SIZE_GRADIENT, distance_slope=DISTANCE_SLOPE))+"\n")
     geo = ["Mesh.MshFileVersion=2.2;", "Mesh.Binary=0;", "Mesh.ElementOrder=1;", "Mesh.Algorithm=6;",
@@ -185,6 +190,8 @@ def write_geometry(basin, case, spec):
         geo.append(f"Plane Surface({surfaces[-1]})={{{','.join(map(str,rings))}}};")
     if aligned:
         geo.extend(['Transfinite Curve "*" = 2;', 'Transfinite Surface "*";'])
+    elif uniform:
+        geo.extend([f"Mesh.MeshSizeMin={fine};", f"Mesh.MeshSizeMax={fine};"])
     else:
         core = shp.union_all(basin.tile_boxes[mask]) if np.any(mask) else None
         field_xy, field_tri, h = background_mesh(basin, core, fine, coarse)
@@ -192,15 +199,16 @@ def write_geometry(basin, case, spec):
     geo.append(f"Physical Surface(1)={{{','.join(map(str,surfaces))}}};")
     (case/"mesh.geo").write_text("\n".join(geo)+"\n")
     for attempt in range(1,9):
-        if not aligned:
+        if not aligned and not uniform:
             write_background(case/"sizes.pos", field_xy, field_tri, h)
+        args = ["mesh.geo","-2"] if parent is None else [str(parent/"planar.msh"),"-refine"]
         with (case/"gmsh.log").open("a") as log:
-            subprocess.run(["gmsh","mesh.geo","-2","-nt","1","-format","msh2","-o","planar.msh"],
+            subprocess.run(["gmsh",*args,"-nt","1","-format","msh2","-o","planar.msh"],
                            cwd=case, stdout=log, stderr=subprocess.STDOUT, check=True)
         xyz, tri = mesh_arrays(case/"planar.msh", 2)
         grading, centres, smaller_h = check_neighbours(xyz[:,:2], tri, basin.outline)
         grading["meshing_passes"] = attempt
-        if not aligned:
+        if not aligned and not uniform:
             dx = field_xy[field_tri[:,1:]] - field_xy[field_tri[:,0],None]
             dh = h[field_tri[:,1:]] - h[field_tri[:,0],None]
             gradient = np.linalg.solve(dx, dh[:,:,None])[:,:,0]
@@ -208,7 +216,7 @@ def write_geometry(basin, case, spec):
             if maximum > MAX_SIZE_GRADIENT + 1e-10:
                 raise ValueError(f"Background size gradient exceeds limit: {maximum}")
             grading["max_target_gradient"] = maximum
-        if grading["over_limit"] == 0 or aligned or attempt == 8:
+        if grading["over_limit"] == 0 or aligned or uniform or attempt == 8:
             break
         for centre, target in zip(centres, smaller_h):
             h = np.minimum(h, .85*target + DISTANCE_SLOPE*np.linalg.norm(field_xy-centre,axis=1))

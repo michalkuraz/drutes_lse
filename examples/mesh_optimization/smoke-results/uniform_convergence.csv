@@ -1,0 +1,4 @@
+level,target_m,cells,consecutive_passes,accepted
+1,1000.0,1486,0,False
+2,500.0,5944,1,False
+3,250.0,23776,2,True

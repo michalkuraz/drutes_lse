@@ -10,6 +10,7 @@ program mesh_experiment
   use routing, only: read_routing_config, init_flow_topology, route_mrm, routing_storage_volume
   use printtools, only: start_run_log, finish_run_log
   use ieee_arithmetic, only: ieee_is_finite
+  use iso_fortran_env, only: output_unit
   implicit none
 
   type :: overlap_map
@@ -53,6 +54,7 @@ contains
     do step = 1, n_steps
       call update_storage_odes(step, 1_ikind, 0_ikind)
       write(unit) q1(:,1) + q2(:,1) + q3(:,1) + bf(:,1)
+      call report_hour(step, n_steps)
     end do
     close(unit)
 
@@ -101,9 +103,21 @@ contains
         cell = profile_elements(k)
         write(profiles,'(I0,",",I0,",",ES24.16E3)') step, cell, (incoming(cell) + volumes(cell,1))/dt_seconds
       end do
+      call report_hour(step, map%hours)
     end do
     close(depths)
     close(profiles)
+
+  end subroutine
+
+  subroutine report_hour(step, hours)
+
+    integer(kind=ikind), intent(in) :: step, hours
+
+    if (step == 1 .or. mod(step, 6_ikind) == 0 .or. step == hours) then
+      write(output_unit,'(A,I0,A,I0)') 'simulated_hour=', step, '/', hours
+      flush(output_unit)
+    end if
 
   end subroutine
 

@@ -1,6 +1,8 @@
 """Minimize the number of land triangles subject to six hourly gauge constraints."""
 import csv
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -160,7 +162,7 @@ def plot_best(case, reference, current, stations, out, prefix):
     plt.close(fig)
 
 
-def simulate(case, spec, basin, weather, ids, driver, progress, parent=None):
+def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mesh_ready=None):
     source = BASE/"drutes"
     hours = 24*len(weather)
     case.mkdir()
@@ -169,6 +171,16 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None):
         cells = weights.shape[0]
         progress.context["cells"] = cells
         grading = json.loads((case/"grading.json").read_text())
+        if case.name.startswith("upper-"):
+            _,fine,upper,head = spec
+            mask = basin.fine_core(upper,head)[basin.tile_ids]
+            touches_core = (weights @ mask.astype(float)) > 0
+            actual = np.sqrt(4*weights.sum(axis=1).A1[touches_core]/np.sqrt(3))
+            grading["core_max_equivalent_edge_m"] = float(actual.max())
+            grading["core_size_passed"] = bool(actual.max() <= 2*fine)
+            (case/"grading.json").write_text(json.dumps(grading,indent=2)+"\n")
+        if mesh_ready is not None:
+            mesh_ready.set_result((case,cells))
         progress.emit("mesh_ready", **grading)
     with progress.stage("weather"):
         shutil.copytree(source/"drutes.conf", case/"drutes.conf")
@@ -196,60 +208,98 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None):
     return current, cells, grading
 
 
-def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, candidate_counts):
+def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, candidate_plan, optional_plan=()):
     # A globally constant Gmsh target followed by four-child refinement of EVERY triangle.
     first_h = 1000 if smoke else 250
+    default_max_h = 125 if smoke else 31.25
+    max_h = float(os.environ.get("REFERENCE_MAX_H_M",default_max_h))
+    if not math.isfinite(max_h) or not 0 < max_h <= default_max_h:
+        raise ValueError(f"REFERENCE_MAX_H_M must be positive and at most {default_max_h:g} m in this mode")
+    required_levels = max(3,1+math.ceil(math.log2(first_h)-math.log2(max_h)))
     limit = os.environ.get("MAX_UNIFORM_LEVELS")
     max_levels = int(limit) if limit else None
-    if max_levels is not None and max_levels < 3:
-        raise ValueError("MAX_UNIFORM_LEVELS must allow at least three uniform levels")
+    if max_levels is not None and max_levels < required_levels:
+        raise ValueError(f"MAX_UNIFORM_LEVELS must allow at least {required_levels} levels to reach {max_h:g} m")
     previous = anchor = parent = None
     streak = 0
     history = []
     cells = round(basin.outline.area/(np.sqrt(3)/4*first_h**2))
+    hours = 24*len(weather)
+    def job(level):
+        h = first_h / 2**level
+        return (f"uniform-reference-{h:g}m", seed_estimate*4**level, hours)
+
+    def simulate_level(level, predecessor, ready):
+        name, estimate, _ = job(level)
+        h = first_h / 2**level
+        child = log.trial(name,estimate,hours)
+        try:
+            parent_case, parent_cells = predecessor.result() if predecessor else (None,None)
+            if parent_cells:
+                estimate = 4*parent_cells
+                child.context["cells"] = estimate
+            required = estimate*hours*8
+            free = shutil.disk_usage(out).free
+            child.emit("uniform_level",level=level+1,target_m=h,maximum_acceptable_target_m=max_h,
+                       level_limit=max_levels,thresholds=CONVERGENCE,depth_stream_bytes=required,free_disk_bytes=free)
+            if free < required:
+                raise RuntimeError(f"Uniform level needs at least {required:,} bytes for the hourly runoff stream; {free:,} free")
+            case = out/name
+            current,count,grading = simulate(case,(h,h,0,"uniform-reference"),basin,weather,ids,driver,child,parent_case,ready)
+            if parent_cells and count != 4*parent_cells:
+                raise RuntimeError("Uniform refinement did not quadruple the triangle count")
+            if grading["over_limit"]:
+                raise RuntimeError(f"Uniform grid failed the neighbouring size limit at {h:g} m")
+            return case,h,current,count,child
+        except BaseException as exc:
+            if not ready.done():
+                ready.set_exception(exc)
+            raise
+
+    seed_estimate = cells
+    predecessor = None
     level = 0
     while max_levels is None or level < max_levels:
-        h = first_h / 2**level
-        case = out/f"uniform-reference-{h:g}m"
-        estimate = cells if level==0 else 4*cells
-        extra_min = 2 if level==0 else max(0,1-streak)
-        remaining_levels = max_levels-level-1 if max_levels is not None else extra_min+1
-        remaining = [estimate*4**k for k in range(1,remaining_levels+1)]
-        log.trial(case.name,estimate,24*len(weather),remaining[:extra_min]+candidate_counts,remaining+candidate_counts)
-        log.context["eta_long_scenario"] = "configured_level_limit" if limit else "one_extra_refinement"
-        required = estimate*24*len(weather)*8
-        free = shutil.disk_usage(out).free
-        log.emit("uniform_level",level=level+1,target_m=h,level_limit=max_levels,thresholds=CONVERGENCE,
-                 depth_stream_bytes=required,free_disk_bytes=free)
-        if free < required:
-            raise RuntimeError(f"Uniform level needs at least {required:,} bytes for the hourly runoff stream; {free:,} free")
-        current, cells, grading = simulate(case,(h,h,0,"uniform-reference"),basin,weather,ids,driver,log,parent)
-        if level and cells != estimate:
-            raise RuntimeError("Uniform refinement did not quadruple the triangle count")
-        if grading["over_limit"]:
-            raise RuntimeError(f"Uniform grid failed the neighbouring size limit at {h:g} m")
-        accepted = False
-        if previous is not None:
-            rows = metrics(current,previous,stations,CONVERGENCE)
-            write_rows(case/"change_from_previous.csv",rows)
-            passed = all(row["feasible"] for row in rows)
-            streak = streak+1 if passed else 0
-            log.emit("successive_grid_change",gauges=rows,consecutive_passes=streak)
-            if streak>=2:
-                drift = metrics(current,anchor,stations,CONVERGENCE)
-                write_rows(case/"change_over_two_levels.csv",drift)
-                accepted = all(row["feasible"] for row in drift)
-                log.emit("two_level_change",gauges=drift,accepted=accepted)
-        history.append(dict(level=level+1,target_m=h,cells=cells,consecutive_passes=streak,accepted=accepted))
-        write_rows(out/"uniform_convergence.csv",history)
-        if accepted:
-            reference = dict(mesh=case.name,target_m=h,cells=cells,days=len(weather),thresholds=CONVERGENCE,
-                             profiles=str((case/"channel/closure_profiles.csv").relative_to(out)))
-            (out/"reference.json").write_text(json.dumps(reference,indent=2)+"\n")
-            log.emit("reference_accepted",reference=reference)
-            return current,reference
-        anchor, previous, parent = previous,current,case
-        level += 1
+        end = required_levels if level == 0 else level+1
+        batch = [job(k) for k in range(level,end)]
+        additional = max(0,1-streak) if level else 0
+        horizon = max_levels if max_levels is not None else end+additional+1
+        earliest = [batch]+[[job(k)] for k in range(end,min(end+additional,horizon))]+[candidate_plan]
+        extended = [batch]+[[job(k)] for k in range(end,horizon)]+[candidate_plan,*optional_plan]
+        log.plan(earliest,extended)
+        with ThreadPoolExecutor(max_workers=log.workers) as pool:
+            futures = []
+            for k in range(level,end):
+                ready = Future()
+                futures.append(pool.submit(simulate_level,k,predecessor,ready))
+                predecessor = ready
+            for k,future in zip(range(level,end),futures):
+                case,h,current,cells,child = future.result()
+                accepted = False
+                if previous is not None:
+                    rows = metrics(current,previous,stations,CONVERGENCE)
+                    write_rows(case/"change_from_previous.csv",rows)
+                    passed = all(row["feasible"] for row in rows)
+                    streak = streak+1 if passed else 0
+                    child.emit("successive_grid_change",gauges=rows,consecutive_passes=streak)
+                    if streak>=2:
+                        drift = metrics(current,anchor,stations,CONVERGENCE)
+                        write_rows(case/"change_over_two_levels.csv",drift)
+                        stable = all(row["feasible"] for row in drift)
+                        accepted = stable and h <= max_h
+                        child.emit("two_level_change",gauges=drift,stable=stable,size_gate_passed=h<=max_h,accepted=accepted)
+                history.append(dict(level=k+1,target_m=h,cells=cells,consecutive_passes=streak,
+                                    size_gate_passed=h<=max_h,accepted=accepted))
+                write_rows(out/"uniform_convergence.csv",history)
+                if accepted:
+                    reference = dict(mesh=case.name,target_m=h,maximum_acceptable_target_m=max_h,
+                                     cells=cells,days=len(weather),thresholds=CONVERGENCE,
+                                     profiles=str((case/"channel/closure_profiles.csv").relative_to(out)))
+                    (out/"reference.json").write_text(json.dumps(reference,indent=2)+"\n")
+                    child.emit("reference_accepted",reference=reference)
+                    return current,reference
+                anchor, previous = previous,current
+        level = end
     raise RuntimeError("Uniform triangular convergence was not demonstrated; coarsening has not started. "
                        "See uniform_convergence.csv and the per-gauge changes.")
 
@@ -268,29 +318,66 @@ def experiment(mode, out, log):
         trials = designs(smoke)
         with (HERE/"smoke-results/server-design-grading.csv").open() as f:
             counts = {r["mesh"]:int(r["cells"]) for r in csv.DictReader(f)}
-        estimates = [counts.get(name,2148) for name,_ in trials]
-        log.emit("experiment_plan",catchment="synthetic",mode=mode,days=days,coarsening_trials=len(trials),
+        planned = [(name,counts.get(name,2148),hours) for name,_ in trials]
+        upper_batches = []
+        lower_bounds = {}
+        for fine in ([15.625] if smoke else [125.,62.5,31.25,15.625]):
+            batch = []
+            for upper,head in ([(0,"W1")] if smoke else [(0,"W1"),(0,"E1"),(0,"both"),(.15,"none")]):
+                name = f"upper-{fine:g}m-{head if head!='none' else 'high-terrain'}"
+                area = int(basin.fine_core(upper,head).sum())*1e6
+                # Every eligible triangle touching this core has equivalent edge <= 2*h.
+                lower_bounds[name] = math.ceil(area/(np.sqrt(3)/4*(2*fine)**2))
+                counts[name] = 4*lower_bounds[name]+1000
+                batch.append((name,(3000,fine,upper,head)))
+            upper_batches.append(batch)
+        optional = [[(n,counts[n],hours) for n,_ in batch] for batch in upper_batches]
+        log.emit("experiment_plan",catchment="synthetic",mode=mode,workers=log.workers,days=days,
+                 coarsening_trials=len(trials),additional_upper_trials=len(lower_bounds),
                  convergence_thresholds=CONVERGENCE,selection_thresholds=LIMITS)
-    reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,estimates)
-    ranked = []
-    for i,(name,spec) in enumerate(trials):
+    reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,planned,optional)
+    ranked,screened = [],[]
+
+    def score(name,spec):
         case = out/name
-        log.trial(name,estimates[i],hours,estimates[i+1:],estimates[i+1:])
-        log.emit("coarsening_trial",index=i+1,total=len(trials),reference=reference_info["mesh"])
-        current,cells,grading = simulate(case,spec,basin,weather,ids,driver,log)
+        child = log.trial(name,counts.get(name,2148),hours)
+        child.emit("coarsening_trial",reference=reference_info["mesh"])
+        current,cells,grading = simulate(case,spec,basin,weather,ids,driver,child)
         if name == "forcing-aligned":
-            check_reference(current,stations)  # Independent check on the archived model and routing.
+            check_reference(current,stations)
         result = metrics(reference,current,stations)
         write_rows(case/"gauge_metrics.csv",result)
-        ranked.append(dict(mesh=name,cells=cells,feasible=cells < reference_info["cells"] and
-                           grading["over_limit"]==0 and all(m["feasible"] for m in result),
-                           max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
-                           **{key:max(m[key] for m in result) for key in LIMITS}))
-        write_rows(out/"candidates.csv",ranked)
-        log.emit("candidate_scored",result=ranked[-1],gauges=result)
+        row = dict(mesh=name,cells=cells,feasible=cells < reference_info["cells"] and
+                   grading["over_limit"]==0 and grading.get("core_size_passed",True) and all(m["feasible"] for m in result),
+                   max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
+                   **{key:max(m[key] for m in result) for key in LIMITS})
+        child.emit("candidate_scored",result=row,gauges=result)
+        return row
+
+    batches = [trials,*upper_batches]
+    with ThreadPoolExecutor(max_workers=log.workers) as pool:
+        for index,batch in enumerate(batches):
+            incumbent = min([reference_info["cells"],*[r["cells"] for r in ranked if r["feasible"]]])
+            jobs = []
+            for name,spec in batch:
+                if lower_bounds.get(name,0) > incumbent:
+                    row = dict(mesh=name,minimum_cells=lower_bounds[name],best_accepted_cells=incumbent)
+                    screened.append(row)
+                    log.emit("upper_design_screened",**row)
+                    write_rows(out/"screened.csv",screened)
+                else:
+                    jobs.append((name,spec))
+            wave = [(n,counts.get(n,2148),hours) for n,_ in jobs]
+            later = [[(n,counts[n],hours) for n,_ in group if lower_bounds[n]<=incumbent]
+                     for group in batches[index+1:]]
+            log.plan([wave],[wave,*[group for group in later if group]])
+            futures = [pool.submit(score,n,spec) for n,spec in jobs]
+            for future in as_completed(futures):
+                ranked.append(future.result())
+                write_rows(out/"candidates.csv",sorted(ranked,key=lambda r:r["mesh"]))
     feasible = sorted((r for r in ranked if r["feasible"]),key=lambda r:(r["cells"],r["hourly_max_pct"],r["mesh"]))
     best = feasible[0] if feasible else dict(mesh=reference_info["mesh"],cells=reference_info["cells"])
-    graded = next((r for r in feasible if r["mesh"].startswith("graded-")),None)
+    graded = next((r for r in feasible if r["mesh"].startswith(("graded-","upper-"))),None)
     case = out/best["mesh"]
     plot_best(case,reference,profile_matrix(case/"channel/closure_profiles.csv",ids,hours),stations,out,"selected")
     if graded and graded != best:
@@ -298,7 +385,7 @@ def experiment(mode, out, log):
         plot_best(graded_case,reference,profile_matrix(graded_case/"channel/closure_profiles.csv",ids,hours),
                   stations,out,"best_zoned")
     summary = dict(mode=mode,days=days,reference=reference_info,fixed_channel_reaches=len(basin.xy),
-                   candidates=len(ranked),limits=LIMITS,best_tested=best,best_zoned=graded)
+                   candidates=len(ranked),screened=len(screened),workers=log.workers,limits=LIMITS,best_tested=best,best_zoned=graded)
     (out/"selection.json").write_text(json.dumps(summary,indent=2)+"\n")
     log.emit("completed",selection=summary,eta_remaining_s=0,eta_earliest_s=0,eta_long_scenario_s=0)
     print(json.dumps(summary,indent=2),flush=True)

@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import copy
+import os
 import re
 import subprocess
 import sys
@@ -26,21 +28,55 @@ class Progress:
         self.phase = "setup"
         self.phase_start = time.monotonic()
         self.driver_log = None
-        self.future_min = self.future_max = []
+        self.workers = int(os.environ.get("MESH_WORKERS","10"))
+        if not 1 <= self.workers <= 10:
+            raise ValueError("MESH_WORKERS must be between 1 and 10")
+        self.schedule = {}
+        self.jobs = {}
 
-    def trial(self, name, cells, hours, future_min, future_max):
+    def trial(self, name, cells, hours):
         with self.lock:
-            self.context = dict(trial=name, cells=int(cells), simulation_hours=hours)
-            self.future_min, self.future_max = future_min, future_max
+            child = copy.copy(self)
+            child.context = dict(trial=name,cells=int(cells),simulation_hours=hours)
+            child.phase,child.driver_log = "queued", None
+            return child
 
-    def units(self, phase, cells):
-        hours = self.context["simulation_hours"]
+    def plan(self, earliest, extended):
+        with self.lock:
+            self.schedule.update(earliest=earliest,extended=extended)
+
+    @staticmethod
+    def units(phase, cells, hours):
         if phase == "route":
             # Fixed 38,400-reach network, ~30 substeps per hour plus the land overlay.
             return hours*(38400*30+cells)
         if phase == "mesh":
             return cells+10000
         return cells*hours
+
+    def forecast(self, waves):
+        seconds = 0.
+        for wave in waves:
+            loads = [0.]*self.workers
+            pending = []
+            for name,cells,hours in wave:
+                state = self.jobs.get(name)
+                if state and state[0]=="done":
+                    continue
+                phases = PHASES
+                elapsed = 0.
+                if state:
+                    phase,start,cells = state
+                    phases = PHASES[PHASES.index(phase):]
+                    elapsed = time.monotonic()-start
+                costs = [self.rates[p]*self.units(p,cells,hours) for p in phases]
+                duration = max(0,costs[0]-elapsed)+sum(costs[1:])
+                pending.append((state is None,duration))
+            for _,duration in sorted(pending,key=lambda item:item[0]):
+                slot = loads.index(min(loads))
+                loads[slot] += duration
+            seconds += max(loads)
+        return round(seconds)
 
     def emit(self, event, **details):
         with self.lock:
@@ -55,14 +91,17 @@ class Progress:
                 if hours:
                     step,total = map(int,hours[-1])
                     row.update(completed_hours=step,stage_eta_s=round(elapsed*(total-step)/step))
-            if self.phase in PHASES and all(p in self.rates for p in PHASES):
-                cells = self.context["cells"]
-                def cost(p,n): return self.rates[p]*self.units(p,n)
-                pending = sum(cost(p,cells) for p in PHASES[PHASES.index(self.phase)+1:])
-                pending += row.get("stage_eta_s",max(0,cost(self.phase,cells)-elapsed))
-                for label,counts in (("eta_earliest_s",self.future_min),("eta_long_scenario_s",self.future_max)):
-                    row[label] = round(pending+sum(cost(p,n) for p in PHASES for n in counts))
-                if self.future_min == self.future_max:
+            if self.phase in PHASES and "trial" in self.context:
+                name = self.context["trial"]
+                if event == "stage_finished" and self.phase=="route":
+                    self.jobs[name] = ("done",0,0)
+                elif self.jobs.get(name,("",))[0]!="done":
+                    self.jobs[name] = (self.phase,self.phase_start,self.context["cells"])
+            row["active_trials"] = sum(state[0]!="done" for state in self.jobs.values())
+            if self.schedule and all(p in self.rates for p in PHASES):
+                row["eta_earliest_s"] = self.forecast(self.schedule["earliest"])
+                row["eta_long_scenario_s"] = self.forecast(self.schedule["extended"])
+                if self.schedule["earliest"] == self.schedule["extended"]:
                     row["eta_remaining_s"] = row["eta_earliest_s"]
             row.update(details)
             with self.path.open("a",encoding="utf-8") as stream:
@@ -86,8 +125,9 @@ class Progress:
             raise
         else:
             if name in PHASES:
-                sample = (time.monotonic()-self.phase_start)/self.units(name,self.context["cells"])
-                self.rates[name] = (sample+self.rates.get(name,sample))/2
+                sample = (time.monotonic()-self.phase_start)/self.units(name,self.context["cells"],self.context["simulation_hours"])
+                with self.lock:
+                    self.rates[name] = (sample+self.rates.get(name,sample))/2
             self.emit("stage_finished")
         finally:
             stop.set()

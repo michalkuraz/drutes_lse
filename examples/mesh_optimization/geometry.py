@@ -96,6 +96,7 @@ class Basin:
         self.vertex_z = {(x, y): z for x, y, z in self.xyz}
         self.tiles, tile_ids, counts = np.unique(
             np.floor(self.xy/1000).astype(int)*1000, axis=0, return_inverse=True, return_counts=True)
+        self.tile_ids = tile_ids.ravel()
         if not np.all(counts == 64):
             raise ValueError("Reference climate tiles must contain 64 cells of 125 m")
         self.tile_boxes = shp.box(*self.tiles.T, *(self.tiles+1000).T)
@@ -118,6 +119,15 @@ class Basin:
                 raise ValueError("Gauge upstream area disagrees with the fixed network")
             if station["station"] in ("W1", "E1"):
                 self.headwaters[station["station"]] = np.bincount(tile_ids[upstream], minlength=len(counts)) > 0
+
+    def fine_core(self, upper, head):
+        mask = np.zeros(len(self.tiles), dtype=bool)
+        if upper:
+            mask |= self.relief >= np.quantile(self.relief, 1-upper)
+        for code in ("W1","E1"):
+            if head in (code,"both"):
+                mask |= self.headwaters[code]
+        return mask
 
     def elevations(self, xy):
         # Select a covering reference cell even on the outer watershed boundary.
@@ -149,12 +159,7 @@ def write_geometry(basin, case, spec, parent=None):
     coarse, fine, upper, head = spec
     aligned = head == "aligned"
     uniform = head == "uniform-reference"
-    mask = np.zeros(len(basin.tiles), dtype=bool)
-    if upper:
-        mask |= basin.relief >= np.quantile(basin.relief, 1-upper)
-    for code in ("W1", "E1"):
-        if head in (code, "both"):
-            mask |= basin.headwaters[code]
+    mask = basin.fine_core(upper,head)
     sizes = np.where(mask, fine, coarse)
     zones = []
     for size in np.unique(sizes):

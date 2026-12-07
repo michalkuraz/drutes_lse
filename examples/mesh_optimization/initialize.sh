@@ -11,13 +11,15 @@ out=${RUN_DIR:-"$PWD/mesh-$mode-$(date +%Y%m%d-%H%M%S)"}
 mkdir "$out"
 out=$(cd "$out" && pwd)
 python=${PYTHON:-python3}
+export MESH_WORKERS=${MESH_WORKERS:-10}
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 echo "Progress log: $out/progress.log"
 
 # Compile both DRUtES entry points from source in a fresh directory.
 mkdir -p "$out/build/examples/mesh_optimization"
 cp -R "$root/src" "$root/makefile" "$out/build/"
 cp "$here/mesh_experiment.f90" "$out/build/examples/mesh_optimization/"
-"$python" "$here/progress.py" "$out" make -C "$out/build" -j "${JOBS:-2}" FC=gfortran BUILD=release all mesh_experiment
+"$python" "$here/progress.py" "$out" make -C "$out/build" -j "${JOBS:-$MESH_WORKERS}" FC=gfortran BUILD=release all mesh_experiment
 
 # Use the server's Gmsh executable and Python scientific packages.
 "$python" "$here/progress.py" "$out" --check

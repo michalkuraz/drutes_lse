@@ -2,9 +2,10 @@
   "mode": "smoke",
   "days": 3,
   "reference": {
-    "mesh": "uniform-reference-250m",
-    "target_m": 250.0,
-    "cells": 23776,
+    "mesh": "uniform-reference-125m",
+    "target_m": 125.0,
+    "maximum_acceptable_target_m": 125.0,
+    "cells": 95104,
     "days": 3,
     "thresholds": {
       "hourly_max_pct": 0.1,
@@ -12,10 +13,12 @@
       "volume_pct": 0.05,
       "peak_shift_h": 0
     },
-    "profiles": "uniform-reference-250m/channel/closure_profiles.csv"
+    "profiles": "uniform-reference-125m/channel/closure_profiles.csv"
   },
   "fixed_channel_reaches": 38400,
   "candidates": 3,
+  "screened": 1,
+  "workers": 10,
   "limits": {
     "hourly_max_pct": 1.0,
     "peak_pct": 1.0,
@@ -28,9 +31,9 @@
     "feasible": true,
     "max_neighbour_ratio": 1.4661098978157783,
     "edges_over_limit": 0,
-    "hourly_max_pct": 0.0008189528355162621,
-    "peak_pct": 2.0391476199665094e-05,
-    "volume_pct": 5.052442360042875e-05,
+    "hourly_max_pct": 0.0009011954697108079,
+    "peak_pct": 2.0922628213529056e-05,
+    "volume_pct": 5.011708661406544e-05,
     "peak_shift_h": 0
   },
   "best_zoned": {
@@ -39,9 +42,9 @@
     "feasible": true,
     "max_neighbour_ratio": 1.4691222438497014,
     "edges_over_limit": 0,
-    "hourly_max_pct": 0.0006443133565038627,
-    "peak_pct": 5.44637163751047e-06,
-    "volume_pct": 1.2880921396174472e-05,
+    "hourly_max_pct": 0.0007265559897708075,
+    "peak_pct": 5.883568773021459e-06,
+    "volume_pct": 1.7163806453890373e-05,
     "peak_shift_h": 0
   }
 }

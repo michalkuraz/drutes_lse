@@ -1,0 +1,110 @@
+program mesh_experiment
+
+  use typy, only: ikind, rkind
+  use globals, only: elements, drutes_config, n_steps, dt_seconds, q1, q2, q3, bf
+  use hydrotools, only: read_mesh, init_hydro
+  use tools, only: compute_areas, compute_avgalt, compute_element_slopes
+  use model_config, only: run_configuration, read_run_config, profile_elements, discharge_only
+  use material_config, only: init_materials
+  use solver, only: update_storage_odes
+  use routing, only: read_routing_config, init_flow_topology, route_mrm, routing_storage_volume
+  use printtools, only: start_run_log, finish_run_log
+  use ieee_arithmetic, only: ieee_is_finite
+  implicit none
+
+  type :: overlap_map
+    integer(kind=ikind) :: hours, land_cells, pairs
+    integer(kind=ikind), dimension(:), allocatable :: land, reach
+    real(kind=rkind), dimension(:), allocatable :: area
+  end type
+
+  type(run_configuration) :: config
+  character(len=16) :: mode
+
+  call get_command_argument(1, mode)
+  call start_run_log()
+  call read_run_config(config)
+  if (.not. discharge_only) error stop 'The experiment requires compact output mode'
+  call read_mesh(config%mesh_file)
+  call compute_areas()
+  call compute_avgalt()
+  drutes_config%dimen = 2
+
+  select case (mode)
+  case ('land')
+    call calculate_runoff()
+  case ('route')
+    call calculate_profiles()
+  case default
+    error stop 'Expected land or route'
+  end select
+  call finish_run_log()
+
+contains
+
+  subroutine calculate_runoff()
+
+    integer(kind=ikind) :: step, unit
+
+    call compute_element_slopes()
+    call init_materials(config%material_file)
+    call init_hydro(.false., 0_ikind, config%meteo_file)
+    open(newunit=unit, file='depths.bin', access='stream', form='unformatted', status='replace')
+    do step = 1, n_steps
+      call update_storage_odes(step, 1_ikind, 0_ikind)
+      write(unit) q1(:,1) + q2(:,1) + q3(:,1) + bf(:,1)
+    end do
+    close(unit)
+
+  end subroutine
+
+  subroutine calculate_profiles()
+
+    type(overlap_map) :: map
+    integer(kind=ikind) :: unit, depths, profiles, step, k, cell, file_size
+    real(kind=rkind) :: outlet(4), stored, previous, residual
+    real(kind=rkind), dimension(:,:), allocatable :: volumes
+    real(kind=rkind), dimension(:), allocatable :: depth, incoming, outgoing
+
+    call read_routing_config()
+    call init_flow_topology()
+    open(newunit=unit, file='overlap.bin', access='stream', form='unformatted', status='old')
+    read(unit) map%hours, map%land_cells, map%pairs
+    allocate(map%land(map%pairs), map%reach(map%pairs), map%area(map%pairs))
+    read(unit) map%land, map%reach, map%area
+    close(unit)
+    if (any(map%land < 1 .or. map%land > map%land_cells)) error stop 'Invalid land cell in overlap'
+    if (any(map%reach < 1 .or. map%reach > elements%kolik)) error stop 'Invalid channel cell in overlap'
+    if (any(map%area <= 0) .or. .not. all(ieee_is_finite(map%area))) error stop 'Invalid overlap area'
+    if (any(profile_elements > elements%kolik)) error stop 'Invalid profile ID'
+    inquire(file='depths.bin', size=file_size)
+    if (file_size /= map%hours * map%land_cells * storage_size(0.0_rkind)/8) error stop 'Incomplete land output'
+    allocate(depth(map%land_cells), volumes(elements%kolik,4), incoming(elements%kolik), outgoing(elements%kolik))
+    open(newunit=depths, file='depths.bin', access='stream', form='unformatted', status='old')
+    open(newunit=profiles, file='closure_profiles.csv', status='replace')
+    write(profiles,'(A)') 'hour_ending,element,discharge_m3s'
+    previous = 0.0_rkind
+    do step = 1, map%hours
+      read(depths) depth
+      volumes = 0.0_rkind
+      do k = 1, map%pairs
+        cell = map%reach(k)
+        volumes(cell,1) = volumes(cell,1) + depth(map%land(k)) * map%area(k) / 1000.0_rkind
+      end do
+      call route_mrm(volumes, incoming, outgoing, outlet)
+      stored = routing_storage_volume()
+      residual = previous + sum(volumes) - stored - sum(outlet)
+      if (.not. ieee_is_finite(residual) .or. abs(residual) > 1.0e-9_rkind * max(1.0_rkind, previous + sum(volumes))) &
+        error stop 'Channel water balance did not close'
+      previous = stored
+      do k = 1, size(profile_elements)
+        cell = profile_elements(k)
+        write(profiles,'(I0,",",I0,",",ES24.16E3)') step, cell, (incoming(cell) + volumes(cell,1))/dt_seconds
+      end do
+    end do
+    close(depths)
+    close(profiles)
+
+  end subroutine
+
+end program

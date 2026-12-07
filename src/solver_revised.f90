@@ -7,7 +7,7 @@ module solver
   use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
   implicit none
   private
-  public :: compute_all
+  public :: compute_all, update_storage_odes
 
 contains
 

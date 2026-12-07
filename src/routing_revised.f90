@@ -11,7 +11,7 @@ module routing
   public :: read_routing_config, init_flow_topology, route_step, set_unit_hydrograph_mode
   public :: open_runoff_input, close_runoff_input, unit_hydrograph_enabled, external_runoff_enabled
 
-  public :: node_discharge_field
+  public :: node_discharge_field, route_mrm, routing_storage_volume
 
   type :: mrm_state
     logical :: enabled = .false., shared = .false.
@@ -35,6 +35,14 @@ module routing
   integer(kind=ikind), private :: runoff_input_unit = 0
 
 contains
+
+  function routing_storage_volume() result(volume)
+
+    real(kind=rkind) :: volume
+
+    volume = sum(transit_storage_m3)
+
+  end function routing_storage_volume
 
   function unit_hydrograph_enabled() result(value)
 

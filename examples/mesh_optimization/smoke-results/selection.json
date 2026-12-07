@@ -1,0 +1,31 @@
+{
+  "mode": "smoke",
+  "days": 3,
+  "reference_cells": 38400,
+  "fixed_channel_reaches": 38400,
+  "candidates": 3,
+  "limits": {
+    "hourly_max_pct": 1.0,
+    "peak_pct": 1.0,
+    "volume_pct": 0.5,
+    "peak_shift_h": 1
+  },
+  "best_tested": {
+    "mesh": "uniform-6000",
+    "cells": 203,
+    "feasible": true,
+    "hourly_max_pct": 0.003890598805447832,
+    "peak_pct": 0.0001548798919573026,
+    "volume_pct": 0.00039687924813236464,
+    "peak_shift_h": 0
+  },
+  "best_zoned": {
+    "mesh": "graded-3000-750-25-both",
+    "cells": 1084,
+    "feasible": true,
+    "hourly_max_pct": 0.0006362231365933086,
+    "peak_pct": 1.499677802503725e-05,
+    "volume_pct": 2.7070369801318606e-05,
+    "peak_shift_h": 0
+  }
+}

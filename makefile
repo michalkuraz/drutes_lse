@@ -4,7 +4,7 @@
 FC     = gfortran
 FFLAGS = -std=f2018 -fimplicit-none -fcoarray=single -fdefault-real-8 -Wsurprising
 ifeq ($(BUILD),release)
-FFLAGS += -O2 -ffp-contract=off -fbacktrace
+FFLAGS += -O3 -ffp-contract=off -fbacktrace
 else
 FFLAGS += -fbounds-check -fbacktrace -g3 -O0 -finit-real=nan
 endif
@@ -20,6 +20,9 @@ TARGET := $(TARGET).exe
 endif
 
 all: $(TARGET)
+
+mesh_experiment: $(filter-out nour_revised.o,$(OBJS)) examples/mesh_optimization/mesh_experiment.f90
+	$(FC) $(FFLAGS) -o $@ $^
 
 $(TARGET): $(OBJS)
 	$(FC) $(FFLAGS) -o $(TARGET) $(OBJS)

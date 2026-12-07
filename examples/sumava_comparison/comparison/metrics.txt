@@ -1,0 +1,6 @@
+Aligned hours: 1464, within tolerance: 1464
+Max absolute difference: 2.13162820728e-14 m3/s at 2001-07-24 06:00:00
+RMSE: 3.20273168635e-15 m3/s
+DRUtES peak: 63.2646874575 m3/s at 2001-07-24 06:00:00; volume: 66326703.3844 m3
+mHM/mRM peak: 63.2646874575 m3/s at 2001-07-24 06:00:00; volume: 66326703.3844 m3
+Signed volume difference (DRUtES minus mHM): 4.06914502094e-09 m3

@@ -25,9 +25,9 @@ module globals
   end type nodes_str
 
   type, public :: stream_str
-    integer(kind=ikind), dimension(3) :: els = 0
-    real(kind=rkind), dimension(3) :: slopes = 0.0_rkind
-    real(kind=rkind), dimension(3) :: widths = 0.0_rkind
+    integer(kind=ikind), dimension(4) :: els = 0
+    real(kind=rkind), dimension(4) :: slopes = 0.0_rkind
+    real(kind=rkind), dimension(4) :: widths = 0.0_rkind
   end type stream_str
 
   type, public :: hydrobal_str
@@ -44,6 +44,7 @@ module globals
   end type hydrobal_str
 
   type :: elements_str
+     integer(kind=ikind) :: sides = 3
      integer(kind=ikind), dimension(:,:), allocatable :: data
      real(kind=rkind), dimension(:), allocatable :: area
      integer(kind=ikind), dimension(:), allocatable :: material
@@ -102,6 +103,7 @@ module globals
     logical :: snow_enabled = .false.
     real(kind=rkind) :: snow_threshold = 0.0_rkind, initial_swe = 0.0_rkind
     real(kind=rkind) :: melt_dry = 2.0_rkind, melt_max = 5.0_rkind, melt_increment = 0.5_rkind
+    real(kind=rkind) :: initial_upper = 0.0_rkind, initial_ground = 0.0_rkind
     real(kind=rkind) :: fast_threshold = fast_threshold_mm, fast_rate = fast_recession
     real(kind=rkind) :: slow_rate = slow_recession, slow_power = slow_exponent
     real(kind=rkind) :: percolation_rate = percolation_fraction, baseflow_rate = baseflow_recession
@@ -128,6 +130,7 @@ module globals
   real(kind=rkind), dimension(:,:), allocatable :: canopy_hist, swe_hist, dCanopy, dSnow
   real(kind=rkind), dimension(:,:), allocatable :: canopy_et, snowfall, snowmelt, liquid_input, throughfall
 
+  real(kind=rkind), dimension(:,:), allocatable :: cell_rain, cell_temperature
   real(kind=rkind), dimension(:), allocatable :: precip
   real(kind=rkind), dimension(:,:), allocatable :: qinter, qout
   real(kind=rkind), dimension(:), allocatable :: conduct, G

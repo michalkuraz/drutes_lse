@@ -7,34 +7,14 @@
   use routing
   use hydrotools
   use hydroprint
+  use core_tools, only: write_log
+  use printtools, only: start_run_log, finish_run_log
   use solver
   use material_config, only: init_materials
-  use model_config, only: run_configuration, read_run_config
+  use model_config, only: run_configuration, read_run_config, discharge_only
   use terrain_dem, only: sample_dem
 
   implicit none
-
-
-  !==============================================================
-  ! MAIN PROGRAM
-  !
-  ! 1. Read mesh
-  ! 2. Compute mesh properties
-  ! 3. Print mesh diagnostics
-  ! 4. Initialize flow topology
-  ! 5. Write element properties
-  ! 6. Write flow graph
-  ! 7. Print time configuration
-  ! 8. Initialize hydrology
-  ! 9. Run hydrological model
-  ! 10. Print upstream-flow diagnostics
-  ! 11. Write detailed water balance
-  ! 12. Write routing results
-  ! 13. Write storage balance
-  ! 14. Write element balance
-  ! 15. Print water-balance diagnostics
-  ! 16. Write outlet hydrograph
-  !==============================================================
 
 
   integer(kind=ikind) :: i
@@ -48,6 +28,7 @@
   real(kind=rkind) :: total_catchment_area
 
   if (command_argument_count() /= 0) error stop 'Set model options in drutes.conf and run nour_model without arguments'
+  call start_run_log()
   call read_run_config(config)
   call read_routing_config()
 
@@ -71,52 +52,8 @@
   call compute_avgalt()
 
 
-  !==============================================================
-  ! MESH DIAGNOSTICS
-  !==============================================================
-
-  print *, "-----------------------------------------------"
-  print *, "Mesh diagnostics"
-  print *, "nodes%kolik    = ", nodes%kolik
-  print *, "elements%kolik = ", elements%kolik
-  print *, "-----------------------------------------------"
-
-
-  !--------------------------------------------------------------
-  ! Print node coordinates and altitude
-  !--------------------------------------------------------------
-
-  do i = 1, nodes%kolik
-
-    print *, "Node", i, &
-             " x=", nodes%data(i,1), &
-             " y=", nodes%data(i,2), &
-             " z=", nodes%altitude(i)
-
-  end do
-
-
-  !--------------------------------------------------------------
-  ! Print element area and average altitude
-  !--------------------------------------------------------------
-
-  print *, "-----------------------------------------------"
-  print *, "Element Areas and Average Altitude"
-  print *, "-----------------------------------------------"
-
-
-  do i = 1, elements%kolik
-
-    print *, "Element", i, &
-             " area=", elements%area(i), &
-             " avg z=", elements%avgalt(i)
-
-  end do
-
-
-  !==============================================================
-  ! FLOW TOPOLOGY
-  !==============================================================
+  call write_log('Number of nodes:', int1=nodes%kolik, text2='number of elements:', int2=elements%kolik)
+  call write_log('Analyzing mesh structure and routing topology...')
 
   drutes_config%dimen = 2
 
@@ -124,132 +61,8 @@
   call init_flow_topology()
 
 
-  !--------------------------------------------------------------
-  ! Print graph diagnostics to terminal
-  !--------------------------------------------------------------
-
-  call print_graph_diagnostics()
-
-
-  !==============================================================
-  ! WRITE ELEMENT PROPERTIES CSV
-  !
-  ! Topology is initialized before this file is written so that
-  ! elements%slope is available.
-  !==============================================================
-
-  open(newunit=unit, &
-       file="element_properties.csv", &
-       status="replace", &
-       action="write", &
-       iostat=ios)
-
-
-  if (ios /= 0) then
-
-    print *, "ERROR: cannot open element_properties.csv."
-    print *, "IOSTAT = ", ios
-
-    error stop "Could not write model outputs"
-
-  end if
-
-
-  !--------------------------------------------------------------
-  ! CSV HEADER
-  !--------------------------------------------------------------
-
-  write(unit,'(A)') &
-       "element,area,average_altitude,slope,material_id"
-
-
-  !--------------------------------------------------------------
-  ! CSV DATA
-  !--------------------------------------------------------------
-
-  do i = 1, elements%kolik
-
-    write(unit,'(I0,",",3(ES16.8,","),I0)') &
-         i, &
-         elements%area(i), &
-         elements%avgalt(i), &
-         elements%slope(i), elements%material(i)
-
-  end do
-
-
-  close(unit)
-
-
-  print *, "element_properties.csv written."
-  print *, "Records written = ", elements%kolik
-
-
-  !==============================================================
-  ! WRITE FLOW GRAPH CSV
-  !
-  ! For each element and each of its three sides:
-  !
-  ! element
-  ! side
-  ! downstream element
-  ! downstream slope
-  ! edge width
-  !==============================================================
-
-  open(newunit=unit, &
-       file="flow_graph.csv", &
-       status="replace", &
-       action="write", &
-       iostat=ios)
-
-
-  if (ios /= 0) then
-
-    print *, "ERROR: cannot open flow_graph.csv."
-    print *, "IOSTAT = ", ios
-
-    error stop "Could not write model outputs"
-
-  end if
-
-
-  !--------------------------------------------------------------
-  ! CSV HEADER
-  !--------------------------------------------------------------
-
-  write(unit,'(A)') &
-       "element,side,downstream_element,slope,width,fraction,is_open_outlet"
-
-
-  !--------------------------------------------------------------
-  ! CSV DATA
-  !--------------------------------------------------------------
-
-  do i = 1, elements%kolik
-
-    do side = 1, 3
-
-      write(unit, &
-           '(3(I0,","),3(ES24.16E3,","),I0)') &
-           i, &
-           side, &
-           elements%downstream(i)%els(side), &
-           elements%downstream(i)%slopes(side), &
-           elements%downstream(i)%widths(side), &
-           flow_share(i,side), merge(1,0,elements%outlet(i))
-
-    end do
-
-  end do
-
-
-  close(unit)
-
-
-  print *, "flow_graph.csv written."
-  print *, "Records written = ", 3 * elements%kolik
-
+  if (.not. discharge_only) call write_mesh_tables()
+  call write_log('Reading forcing and allocating hydrology arrays...')
 
   !==============================================================
   ! INITIALIZE HYDROLOGY AND PRINT TIME-STEP INFORMATION
@@ -257,15 +70,7 @@
 
   call init_hydro(config%unit_hydrograph, runoff_steps, config%meteo_file)
 
-  print *, "-----------------------------------------------"
-  print *, "Time configuration"
-  print *, "n_steps    = ", n_steps
-  print *, "dt_hours   = ", dt_hours
-  print *, "dt_days    = ", dt_days
-  print *, "dt_seconds = ", dt_seconds
-  print *, "ntot_days  = ", ntot_days
-  print *, "-----------------------------------------------"
-
+  call write_log('Number of steps:', int1=n_steps, text2='time step (hours):', real2=dt_hours)
 
   ! Keep the original one-hour time step. The UH run bypasses
   ! nonlinear runoff generation and injects 1 mm effective rainfall.
@@ -276,17 +81,19 @@
   ! RUN HYDROLOGICAL MODEL
   !==============================================================
 
-  print *, "-----------------------------------------------"
-  print *, "Starting hydrological simulation..."
-  print *, "-----------------------------------------------"
-
-
   call compute_all()
+
+  if (discharge_only) then
+    if (runoff_steps > 0) call close_runoff_input()
+    call finish_run_log()
+    stop
+  end if
 
   if (runoff_steps > 0) then
     call close_runoff_input()
     call write_routing_results()
     call write_outlet_hydrograph(total_catchment_area)
+    call finish_run_log()
     stop
   end if
 
@@ -297,36 +104,12 @@
     print *, "Simulated outlet volume [m3] = ", sum(outlet_Q)
     print *, "Remaining routing storage [m3] = ", &
       sum(Storage_result(:,n_steps))
+    call finish_run_log()
     stop
   end if
 
 
-  print *, "-----------------------------------------------"
-  print *, "Hydrological simulation completed."
-  print *, "-----------------------------------------------"
-
-
-  !==============================================================
-  ! UPSTREAM FLOW DIAGNOSTICS
-  !
-  ! Current timestep is one hour, therefore every 24 steps
-  ! corresponds to one simulation day.
-  !==============================================================
-
-  do t = 1, n_steps
-
-    if (mod(t, steps_per_day) == 0) then
-
-      call print_upstream_flows(t)
-
-    end if
-
-  end do
-
-
-  !==============================================================
-  ! WRITE DETAILED WATER BALANCE CSV
-  !==============================================================
+  call write_log('Time loop finished. Writing water_balance_detailed.csv...')
 
   open(newunit=unit, &
        file="water_balance_detailed.csv", &
@@ -395,11 +178,11 @@
   close(unit)
 
 
-  print *, "water_balance_detailed.csv written."
-  print *, "Records written = ", n_steps * elements%kolik
+  call write_log("water_balance_detailed.csv written. Writing routing_results.csv...")
 
 
   call write_routing_results()
+  call write_log("Writing storage_balance.csv...")
 
 
   !==============================================================
@@ -455,8 +238,7 @@
   close(unit)
 
 
-  print *, "storage_balance.csv written."
-  print *, "Records written = ", n_steps * elements%kolik
+  call write_log("storage_balance.csv written. Writing element_balance.csv...")
 
 
   !==============================================================
@@ -466,52 +248,131 @@
   call export_element_balance("element_balance.csv")
 
 
-  print *, "element_balance.csv written."
-
-
-  !==============================================================
-  ! WATER BALANCE DIAGNOSTICS
-  !
-  ! Print once per day for the current one-hour timestep.
-  !==============================================================
-
-  do t = 1, n_steps
-
-    if (mod(t, steps_per_day) == 0) then
-
-      call print_water_balance(t)
-
-    end if
-
-  end do
-
-
+  call write_log('element_balance.csv written.')
   call write_outlet_hydrograph(total_catchment_area)
 
 
-  !==============================================================
-  ! FINAL MESSAGE
-  !==============================================================
+  call finish_run_log()
 
-  print *, "-----------------------------------------------"
-  print *, "Model run completed successfully."
-  print *, "-----------------------------------------------"
+contains
 
-  print *, "Time step [hours]  = ", dt_hours
-  print *, "Number of steps    = ", n_steps
-  print *, "Number of elements = ", elements%kolik
+  subroutine write_mesh_tables()
+    !==============================================================
+    ! WRITE ELEMENT PROPERTIES CSV
+    !
+    ! Topology is initialized before this file is written so that
+    ! elements%slope is available.
+    !==============================================================
 
-  print *, "-----------------------------------------------"
-  print *, "Results saved to:"
-  print *, "  element_properties.csv"
-  print *, "  flow_graph.csv"
-  print *, "  water_balance_detailed.csv"
-  print *, "  routing_results.csv"
-  print *, "  outlet_hydrograph.csv"
-  print *, "  storage_balance.csv"
-  print *, "  element_balance.csv"
-  if (configured_materials) print *, "  soil_layer_balance.csv"
-  print *, "-----------------------------------------------"
+    open(newunit=unit, &
+         file="element_properties.csv", &
+         status="replace", &
+         action="write", &
+         iostat=ios)
 
+
+    if (ios /= 0) then
+
+      print *, "ERROR: cannot open element_properties.csv."
+      print *, "IOSTAT = ", ios
+
+      error stop "Could not write model outputs"
+
+    end if
+
+
+    !--------------------------------------------------------------
+    ! CSV HEADER
+    !--------------------------------------------------------------
+
+    write(unit,'(A)') &
+         "element,area,average_altitude,slope,material_id"
+
+
+    !--------------------------------------------------------------
+    ! CSV DATA
+    !--------------------------------------------------------------
+
+    do i = 1, elements%kolik
+
+      write(unit,'(I0,",",3(ES16.8,","),I0)') &
+           i, &
+           elements%area(i), &
+           elements%avgalt(i), &
+           elements%slope(i), elements%material(i)
+
+    end do
+
+
+    close(unit)
+
+
+    call write_log("element_properties.csv written.")
+
+
+    !==============================================================
+    ! WRITE FLOW GRAPH CSV
+    !
+    ! For each element and each of its three sides:
+    !
+    ! element
+    ! side
+    ! downstream element
+    ! downstream slope
+    ! edge width
+    !==============================================================
+
+    open(newunit=unit, &
+         file="flow_graph.csv", &
+         status="replace", &
+         action="write", &
+         iostat=ios)
+
+
+    if (ios /= 0) then
+
+      print *, "ERROR: cannot open flow_graph.csv."
+      print *, "IOSTAT = ", ios
+
+      error stop "Could not write model outputs"
+
+    end if
+
+
+    !--------------------------------------------------------------
+    ! CSV HEADER
+    !--------------------------------------------------------------
+
+    write(unit,'(A)') &
+         "element,side,downstream_element,slope,width,fraction,is_open_outlet"
+
+
+    !--------------------------------------------------------------
+    ! CSV DATA
+    !--------------------------------------------------------------
+
+    do i = 1, elements%kolik
+
+      do side = 1, elements%sides
+
+        write(unit, &
+             '(3(I0,","),3(ES24.16E3,","),I0)') &
+             i, &
+             side, &
+             elements%downstream(i)%els(side), &
+             elements%downstream(i)%slopes(side), &
+             elements%downstream(i)%widths(side), &
+             flow_share(i,side), merge(1,0,elements%outlet(i))
+
+      end do
+
+    end do
+
+
+    close(unit)
+
+
+    call write_log("flow_graph.csv written.")
+  end subroutine write_mesh_tables
 
 end program nour

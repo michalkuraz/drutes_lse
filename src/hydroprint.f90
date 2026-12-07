@@ -14,16 +14,16 @@ contains
 
     integer(kind=ikind) :: el, step
     integer(kind=ikind) :: unit, status
-    real(kind=rkind) :: node_discharge
+    real(kind=rkind), dimension(elements%kolik) :: node_discharge
 
     open(newunit=unit, file='routing_results.csv', status='replace', action='write', iostat=status)
     if (status /= 0) error stop 'Cannot write routing_results.csv'
     write(unit,'(A)') 'step,element,Qin_m3,Qout_m3,LocalRunoff_mm,RoutingStorage_m3,RoutingResidual_m3,NodeDischarge_m3s'
     do step = 1, n_steps
+      node_discharge = node_discharge_field(step)
       do el = 1, elements%kolik
-        node_discharge = (Qin_result(el,step) + Overflow_result(el,step)*elements%area(el)/1000.0_rkind) / dt_seconds
         write(unit,'(2(I0,","),5(ES24.16E3,","),ES24.16E3)') step, el, Qin_result(el,step), Qout_result(el,step), &
-          Overflow_result(el,step), Storage_result(el,step), deltas(el,step), node_discharge
+          Overflow_result(el,step), Storage_result(el,step), deltas(el,step), node_discharge(el)
       end do
     end do
     close(unit)
@@ -86,7 +86,7 @@ contains
     print *, "--------------------------------------------------------------------------"
 
     do el = 1, elements%kolik
-      do i = 1, 3
+      do i = 1, elements%sides
         nb = elements%downstream(el)%els(i)
 
         if (nb > 0) then

@@ -11,8 +11,13 @@ module routing
   public :: read_routing_config, init_flow_topology, route_step, set_unit_hydrograph_mode
   public :: open_runoff_input, close_runoff_input, unit_hydrograph_enabled, external_runoff_enabled
 
+  public :: node_discharge_field
+
   type :: mrm_state
-    logical :: enabled = .false.
+    logical :: enabled = .false., shared = .false.
+    integer(kind=ikind), dimension(:), allocatable :: owner, reach_order
+    real(kind=rkind), dimension(:), allocatable :: reach_area
+    real(kind=rkind), dimension(:,:), allocatable :: reach_discharge
     real(kind=rkind) :: celerity = 1.0_rkind, step_seconds
     integer(kind=ikind) :: substeps
     real(kind=rkind), dimension(:), allocatable :: travel_time, weight
@@ -67,13 +72,15 @@ contains
       open(newunit=unit, file=config_file, status='old', action='read', iostat=status, iomsg=message)
       if (status /= 0) call conf_error(config_file, line_number, message)
       call require_conf_record(unit, config_file, line_number, line, 'routing method')
-      if (line /= 'linear' .and. line /= 'mrm') call conf_error(config_file, line_number, "method must be 'linear' or 'mrm'")
+      if (line /= 'linear' .and. line /= 'mrm' .and. line /= 'mrm_shared') &
+        call conf_error(config_file, line_number, "method must be 'linear', 'mrm' or 'mrm_shared'")
       method = line
       call require_conf_record(unit, config_file, line_number, line, 'network choice (y/n)')
       select case (line)
       case ('y')
         call require_conf_record(unit, config_file, line_number, network_file, 'reach network CSV path')
       case ('n')
+        if (method == 'mrm_shared') call conf_error(config_file, line_number, 'shared reaches require an imported network')
         if (method == 'mrm') then
           call require_conf_record(unit, config_file, line_number, line, 'mRM celerity', 1)
           read(line, *, iostat=status) celerity_m_s
@@ -98,7 +105,8 @@ contains
       close(unit)
     end if
 
-    mrm%enabled = method == 'mrm'
+    mrm%shared = method == 'mrm_shared'
+    mrm%enabled = method == 'mrm' .or. mrm%shared
     mrm%celerity = celerity_m_s
     routing_network_file = network_file
     routing_K_seconds = linear_k_seconds
@@ -126,7 +134,7 @@ contains
     call find_neighbours(elements, nodes)
     call compute_element_slopes()
     allocate(downstream(nel), flow_order(nel), elements%outlet(nel))
-    allocate(flow_share(nel,3))
+    allocate(flow_share(nel,elements%sides))
     allocate(transit_storage_m3(nel,4), source=0.0_rkind)
     downstream = 0
     flow_share = 0.0_rkind
@@ -136,22 +144,26 @@ contains
       call order_flow_graph()
       return
     end if
-    allocate(flat_rank(nel), flat_queue(nel), edge_width(nel,3))
-    allocate(edge_drop(nel,3), source=0.0_rkind)
+    allocate(flat_rank(nel), flat_queue(nel), edge_width(nel,elements%sides))
+    allocate(edge_drop(nel,elements%sides), source=0.0_rkind)
     flat_rank = -1
     tail = 0
     do el = 1, nel
-      do side = 1, 3
+      do side = 1, elements%sides
         first = elements%data(el,side)
-        last = elements%data(el,mod(side,3_ikind)+1)
+        last = elements%data(el,mod(side,elements%sides)+1)
         edge_width(el,side) = dist(nodes%data(first,:), nodes%data(last,:))
         nb = elements%neighbours(el,side)
         if (nb == 0) cycle
         ! Shared vertices cancel in the difference of triangle mean elevations.
-        other_side = findloc(elements%neighbours(nb,:), el, dim=1, kind=ikind)
-        opposite = elements%data(el,mod(side+1,3_ikind)+1)
-        other_opposite = elements%data(nb,mod(other_side+1,3_ikind)+1)
-        drop = (nodes%altitude(opposite) - nodes%altitude(other_opposite)) / 3.0_rkind
+        if (elements%sides == 4) then
+          drop = elements%avgalt(el) - elements%avgalt(nb)
+        else
+          other_side = findloc(elements%neighbours(nb,:), el, dim=1, kind=ikind)
+          opposite = elements%data(el,mod(side+1,3_ikind)+1)
+          other_opposite = elements%data(nb,mod(other_side+1,3_ikind)+1)
+          drop = (nodes%altitude(opposite) - nodes%altitude(other_opposite)) / 3.0_rkind
+        end if
         edge_drop(el,side) = drop
         if (drop <= 0.0_rkind) cycle
         distance = dist(getcenter(el), getcenter(nb))
@@ -171,7 +183,7 @@ contains
     i = 1
     do while (i <= tail)
       el = flat_queue(i)
-      do side = 1, 3
+      do side = 1, elements%sides
         nb = elements%neighbours(el,side)
         if (nb == 0) cycle
         if (flat_rank(nb) >= 0) cycle
@@ -185,7 +197,7 @@ contains
 
     do el = 1, nel
       if (flat_rank(el) > 0) then
-        do side = 1, 3
+        do side = 1, elements%sides
           nb = elements%neighbours(el,side)
           if (nb == 0) cycle
           if (flat_rank(nb) < 0 .or. flat_rank(nb) >= flat_rank(el)) cycle
@@ -215,7 +227,7 @@ contains
     nel = elements%kolik
     allocate(pending(nel), source=0_ikind)
     do el = 1, nel
-      do side = 1, 3
+      do side = 1, elements%sides
         nb = elements%downstream(el)%els(side)
         if (nb > 0) pending(nb) = pending(nb) + 1
       end do
@@ -225,7 +237,7 @@ contains
     upstream_list = 0
     upstream_share = 0.0_rkind
     do el = 1, nel
-      do side = 1, 3
+      do side = 1, elements%sides
         nb = elements%downstream(el)%els(side)
         if (nb == 0) cycle
         slot = upstream_count(nb) + 1
@@ -250,7 +262,7 @@ contains
     i = 1
     do while (i <= tail)
       el = flow_order(i)
-      do side = 1, 3
+      do side = 1, elements%sides
         nb = elements%downstream(el)%els(side)
         if (nb == 0) cycle
         pending(nb) = pending(nb) - 1
@@ -263,6 +275,13 @@ contains
     if (tail /= nel) error stop 'Routing graph contains a cycle'
     write(*,*) 'Open outlets:', count(elements%outlet)
     write(*,*) 'Interior closed sinks:', count(downstream == 0 .and. .not. elements%outlet)
+    if (mrm%enabled) then
+      if (mrm%shared) then
+        mrm%reach_order = pack(flow_order, mrm%owner(flow_order) == flow_order)
+      else
+        mrm%reach_order = flow_order
+      end if
+    end if
   end subroutine order_flow_graph
 
   subroutine read_routing_network()
@@ -275,6 +294,10 @@ contains
 
     nel = elements%kolik
     allocate(mrm%travel_time(nel), source=0.0_rkind)
+    if (mrm%shared) then
+      allocate(mrm%owner(nel), mrm%reach_area(nel))
+      mrm%owner = [(el, el=1,nel)]
+    end if
     open(newunit=network_unit, file=routing_network_file, status='old', action='read', iostat=status)
     if (status /= 0) error stop 'Cannot open mRM network CSV'
     read(network_unit, '(A)', advance='no', iostat=status) line
@@ -294,18 +317,24 @@ contains
       if (receiver <= 0) then
         if (distance /= 0.0_rkind .or. speed /= 0.0_rkind) call invalid_network(el)
       else
-        if (distance <= 0.0_rkind .or. speed <= 0.0_rkind) call invalid_network(el)
-        mrm%travel_time(el) = distance / speed
-        if (.not. ieee_is_finite(mrm%travel_time(el)) .or. mrm%travel_time(el) <= 0.0_rkind) call invalid_network(el)
+        if (mrm%shared .and. distance == 0.0_rkind .and. speed == 0.0_rkind) then
+          ! Lateral land element of this reach. The transfer has no channel storage or travel time.
+          mrm%owner(el) = receiver
+          slope = 0.0_rkind
+        else
+          if (distance <= 0.0_rkind .or. speed <= 0.0_rkind) call invalid_network(el)
+          mrm%travel_time(el) = distance / speed
+          if (.not. ieee_is_finite(mrm%travel_time(el)) .or. mrm%travel_time(el) <= 0.0_rkind) call invalid_network(el)
+          slope = (elements%avgalt(el) - elements%avgalt(receiver)) / distance
+        end if
         chosen = findloc(elements%neighbours(el,:), receiver, dim=1, kind=ikind)
         width = 0.0_rkind
         if (chosen == 0) then
           chosen = 1  ! Imported reach without a shared mesh side.
         else
           width = dist(nodes%data(elements%data(el,chosen),:), &
-            nodes%data(elements%data(el,mod(chosen,3_ikind)+1),:))
+            nodes%data(elements%data(el,mod(chosen,elements%sides)+1),:))
         end if
-        slope = (elements%avgalt(el) - elements%avgalt(receiver)) / distance
         call add_edge(el, chosen, receiver, slope, width)
         flow_share(el,chosen) = 1.0_rkind
       end if
@@ -315,6 +344,17 @@ contains
     read(network_unit, '(A)', advance='no', iostat=status) line
     if (status /= iostat_end) error stop 'Expected exactly one mRM network row per element'
     close(network_unit)
+    if (mrm%shared) then
+      mrm%reach_area = 0.0_rkind
+      do el = 1, nel
+        receiver = downstream(el)
+        if (receiver > 0) then
+          if (mrm%owner(receiver) /= receiver) error stop 'Network links must terminate at a routing reach'
+        end if
+        receiver = mrm%owner(el)
+        mrm%reach_area(receiver) = mrm%reach_area(receiver) + elements%area(el)
+      end do
+    end if
   end subroutine read_routing_network
 
   subroutine select_mrm_mesh_reaches()
@@ -327,7 +367,7 @@ contains
       receiver = downstream(el)
       if (receiver == 0) cycle
       chosen = maxloc(flow_share(el,:), dim=1)
-      do side = 1, 3
+      do side = 1, elements%sides
         if (side == chosen) cycle
         call add_edge(el, side, 0_ikind, 0.0_rkind, 0.0_rkind)
       end do
@@ -348,8 +388,8 @@ contains
 
     nel = elements%kolik
     allocate(mrm%weight(nel), source=0.0_rkind)
-    allocate(mrm%previous_in(nel,4), mrm%previous_out(nel,4), source=0.0_rkind)
-    min_travel_time = min(dt_seconds, minval(mrm%travel_time, mask=downstream > 0))
+    allocate(mrm%previous_in(4,nel), mrm%previous_out(4,nel), source=0.0_rkind)
+    min_travel_time = min(dt_seconds, minval(mrm%travel_time, mask=mrm%travel_time > 0.0_rkind))
     if (min_travel_time >= cadence(1)) then
       k = count(cadence <= min_travel_time)
       mrm%substeps = nint(dt_seconds) / cadence(k)
@@ -360,7 +400,7 @@ contains
     end if
     mrm%step_seconds = dt_seconds / mrm%substeps
     do el = 1, nel
-      if (downstream(el) <= 0) cycle
+      if (mrm%travel_time(el) <= 0.0_rkind) cycle
       courant = mrm%step_seconds / mrm%travel_time(el)
       mrm%weight(el) = courant / (2.0_rkind + courant)
     end do
@@ -448,8 +488,11 @@ contains
 
   subroutine route_step(tstep)
 
+    use model_config, only: discharge_only
+
     integer(kind=ikind), intent(in) :: tstep
-    integer(kind=ikind) :: nel, el, unitno, ios
+    integer(kind=ikind) :: nel, el, ios, slot
+    integer(kind=ikind), save :: unitno
     real(kind=rkind) :: area_total
     real(kind=rkind) :: storage_before, storage_after, balance_in, residual
     real(kind=rkind) :: uh_input_m3, uh_residual_m3
@@ -458,6 +501,7 @@ contains
     real(kind=rkind), dimension(:), allocatable :: previous_storage
     character(len=40) :: filename
 
+    slot = merge(1_ikind, tstep, discharge_only)
     nel = elements%kolik
     if (tstep < 1 .or. tstep > n_steps) error stop 'Invalid routing timestep'
     if (nel <= 0) error stop 'No routing elements'
@@ -476,28 +520,30 @@ contains
       else if (external_runoff_enabled()) then
         local_volume(el,1) = read_runoff_volume(tstep, el)
       else
-        local_volume(el,1) = q1(el,tstep)*elements%area(el)/1000.0_rkind
-        local_volume(el,2) = q2(el,tstep)*elements%area(el)/1000.0_rkind
-        local_volume(el,3) = q3(el,tstep)*elements%area(el)/1000.0_rkind
-        local_volume(el,4) = bf(el,tstep)*elements%area(el)/1000.0_rkind
+        local_volume(el,1) = q1(el,slot)*elements%area(el)/1000.0_rkind
+        local_volume(el,2) = q2(el,slot)*elements%area(el)/1000.0_rkind
+        local_volume(el,3) = q3(el,slot)*elements%area(el)/1000.0_rkind
+        local_volume(el,4) = bf(el,slot)*elements%area(el)/1000.0_rkind
       end if
     end do
 
-    if (mrm%enabled) then
-      call route_mrm(local_volume, Qin_result(:,tstep), Qout_result(:,tstep), component_outlet)
+    if (mrm%shared) then
+      call route_shared_reaches(local_volume, slot, component_outlet)
+    else if (mrm%enabled) then
+      call route_mrm(local_volume, Qin_result(:,slot), Qout_result(:,slot), component_outlet)
     else
-      call route_linear(local_volume, Qin_result(:,tstep), Qout_result(:,tstep), component_outlet)
+      call route_linear(local_volume, Qin_result(:,slot), Qout_result(:,slot), component_outlet)
     end if
 
     do el = 1, nel
-      Overflow_result(el,tstep) = sum(local_volume(el,:))*1000.0_rkind/elements%area(el)
-      Storage_result(el,tstep) = sum(transit_storage_m3(el,:))
-      deltas(el,tstep) = previous_storage(el) + Qin_result(el,tstep) + sum(local_volume(el,:)) - &
-        Qout_result(el,tstep) - Storage_result(el,tstep)
-      elements%hydrobal(el)%inflow = Qin_result(el,tstep)
-      elements%hydrobal(el)%outflow = Qout_result(el,tstep)
-      elements%hydrobal(el)%deltas = deltas(el,tstep)
-      elements%overflow(el) = Overflow_result(el,tstep)
+      Overflow_result(el,slot) = sum(local_volume(el,:))*1000.0_rkind/elements%area(el)
+      Storage_result(el,slot) = sum(transit_storage_m3(el,:))
+      deltas(el,slot) = previous_storage(el) + Qin_result(el,slot) + sum(local_volume(el,:)) - &
+        Qout_result(el,slot) - Storage_result(el,slot)
+      elements%hydrobal(el)%inflow = Qin_result(el,slot)
+      elements%hydrobal(el)%outflow = Qout_result(el,slot)
+      elements%hydrobal(el)%deltas = deltas(el,slot)
+      elements%overflow(el) = Overflow_result(el,slot)
     end do
 
     outlet_Q(tstep) = sum(component_outlet)
@@ -510,6 +556,8 @@ contains
       error stop 'Routing water balance did not close'
     end if
 
+    if (discharge_only) return
+
     if (uh_mode) then
       uh_cumulative_outlet_m3 = uh_cumulative_outlet_m3 + outlet_Q(tstep)
       uh_input_m3 = area_total/1000.0_rkind
@@ -521,15 +569,12 @@ contains
         write(unitno,'(A)') 'time_mid_h,outlet_volume_m3,outlet_Q_m3s,remaining_storage_m3,' // &
           'cumulative_outlet_m3,mass_balance_residual_m3'
         csv_header_written = .true.
-      else
-        open(newunit=unitno,file=trim(filename),status='old',position='append',action='write',iostat=ios)
-        if (ios /= 0) error stop 'Cannot append UH CSV'
       end if
       write(unitno,'(F14.6,5(",",ES25.16E3))') &
         (real(tstep,rkind)-0.5_rkind)*dt_seconds/3600.0_rkind, &
         outlet_Q(tstep),outlet_Q_m3s(tstep),storage_after, &
         uh_cumulative_outlet_m3,uh_residual_m3
-      close(unitno)
+      if (tstep == n_steps) close(unitno)
     else if (.not. external_runoff_enabled()) then
       filename = 'outlet_components.csv'
       if (tstep == 1) then
@@ -537,14 +582,11 @@ contains
         if (ios /= 0) error stop 'Cannot open outlet components CSV'
         write(unitno,'(A)') 'time_mid_h,Q1_m3s,Q2_m3s,Q3_m3s,Qbf_m3s,' // &
           'Qtotal_m3s,generated_m3,remaining_routing_storage_m3,step_balance_residual_m3'
-      else
-        open(newunit=unitno,file=trim(filename),status='old',position='append',action='write',iostat=ios)
-        if (ios /= 0) error stop 'Cannot append outlet components CSV'
       end if
       write(unitno,'(F14.6,8(",",ES25.16E3))') &
         (real(tstep,rkind)-0.5_rkind)*dt_seconds/3600.0_rkind, &
         component_outlet/dt_seconds,outlet_Q_m3s(tstep),balance_in,storage_after,residual
-      close(unitno)
+      if (tstep == n_steps) close(unitno)
     end if
   end subroutine route_step
 
@@ -568,7 +610,7 @@ contains
       if (downstream(el) > 0 .or. elements%outlet(el)) released = fraction * available
       transit_storage_m3(el,:) = available - released
       if (elements%outlet(el)) outlet_volume = outlet_volume + released
-      do side = 1, 3
+      do side = 1, elements%sides
         receiver = elements%downstream(el)%els(side)
         if (receiver > 0) incoming(receiver,:) = incoming(receiver,:) + released*flow_share(el,side)
       end do
@@ -577,12 +619,59 @@ contains
     end do
   end subroutine route_linear
 
+  subroutine route_shared_reaches(local_volume, slot, outlet_volume)
+
+    real(kind=rkind), dimension(:,:), intent(in) :: local_volume
+    integer(kind=ikind), intent(in) :: slot
+    real(kind=rkind), dimension(4), intent(out) :: outlet_volume
+    real(kind=rkind), dimension(size(local_volume,1),4) :: reach_volume
+    real(kind=rkind) :: local_depth, transfer
+    integer(kind=ikind) :: el, reach, i
+
+    if (.not. allocated(mrm%reach_discharge)) allocate(mrm%reach_discharge(size(local_volume,1),size(Qin_result,2)))
+    reach_volume = 0.0_rkind
+    do el = 1, elements%kolik
+      reach = mrm%owner(el)
+      reach_volume(reach,:) = reach_volume(reach,:) + local_volume(el,:)
+    end do
+
+    call route_mrm(reach_volume, Qin_result(:,slot), Qout_result(:,slot), outlet_volume)
+    do i = 1, size(mrm%reach_order)
+      reach = mrm%reach_order(i)
+      local_depth = sum(reach_volume(reach,:))*1000.0_rkind / mrm%reach_area(reach)
+      mrm%reach_discharge(reach,slot) = (Qin_result(reach,slot) + local_depth*mrm%reach_area(reach)/1000.0_rkind) / dt_seconds
+    end do
+
+    ! Account for each internal land-to-reach transfer once on either side of the element balances.
+    do el = 1, elements%kolik
+      reach = mrm%owner(el)
+      if (reach == el) cycle
+      transfer = sum(local_volume(el,:))
+      Qout_result(el,slot) = transfer
+      Qin_result(reach,slot) = Qin_result(reach,slot) + transfer
+    end do
+  end subroutine route_shared_reaches
+
+
+  function node_discharge_field(slot) result(discharge)
+
+    integer(kind=ikind), intent(in) :: slot
+    real(kind=rkind), dimension(elements%kolik) :: discharge
+
+    if (mrm%shared) then
+      discharge = mrm%reach_discharge(mrm%owner,slot)
+    else
+      discharge = (Qin_result(:,slot) + Overflow_result(:,slot)*elements%area/1000.0_rkind) / dt_seconds
+    end if
+  end function node_discharge_field
+
+
   subroutine route_mrm(local_volume, inflows, outflows, outlet_volume)
 
     real(kind=rkind), dimension(:,:), intent(in) :: local_volume
     real(kind=rkind), dimension(:), intent(out) :: inflows, outflows
     real(kind=rkind), dimension(4), intent(out) :: outlet_volume
-    real(kind=rkind), dimension(size(inflows), 4) :: incoming, lateral
+    real(kind=rkind), dimension(4, size(inflows)) :: incoming, lateral
     real(kind=rkind), dimension(4) :: inlet, released
     real(kind=rkind) :: weight, half_step
     integer(kind=ikind) :: i, el, receiver
@@ -591,23 +680,25 @@ contains
     inflows = 0.0_rkind
     outflows = 0.0_rkind
     outlet_volume = 0.0_rkind
-    lateral = local_volume / dt_seconds
+    lateral = transpose(local_volume) / dt_seconds
     half_step = 0.5_rkind * mrm%step_seconds
     do substep = 1, mrm%substeps
       incoming = 0.0_rkind
-      do i = 1, elements%kolik
-        el = flow_order(i)
-        inlet = incoming(el,:) + lateral(el,:)
+      do i = 1, size(mrm%reach_order)
+        el = mrm%reach_order(i)
+        inlet = incoming(:,el) + lateral(:,el)
         receiver = downstream(el)
         if (receiver > 0) then
           ! mRM's zero-space-weight Muskingum recurrence, in convex-weight form.
           weight = mrm%weight(el)
-          released = (1.0_rkind - 2.0_rkind*weight)*mrm%previous_out(el,:) + weight*(inlet + mrm%previous_in(el,:))
-          mrm%previous_in(el,:) = inlet
-          mrm%previous_out(el,:) = released
-          incoming(receiver,:) = incoming(receiver,:) + released
+          released = (1.0_rkind - 2.0_rkind*weight)*mrm%previous_out(:,el) + weight*(inlet + mrm%previous_in(:,el))
+          mrm%previous_in(:,el) = inlet
+          mrm%previous_out(:,el) = released
+          incoming(:,receiver) = incoming(:,receiver) + released
           ! Discrete storage for current-substep discharge sums.
-          transit_storage_m3(el,:) = (mrm%travel_time(el)-half_step)*released + half_step*inlet
+          if (substep == mrm%substeps) then
+            transit_storage_m3(el,:) = (mrm%travel_time(el)-half_step)*released + half_step*inlet
+          end if
         else if (elements%outlet(el)) then
           released = inlet
           outlet_volume = outlet_volume + released * mrm%step_seconds
@@ -615,7 +706,7 @@ contains
           released = 0.0_rkind
           transit_storage_m3(el,:) = transit_storage_m3(el,:) + inlet * mrm%step_seconds
         end if
-        inflows(el) = inflows(el) + sum(incoming(el,:)) * mrm%step_seconds
+        inflows(el) = inflows(el) + sum(incoming(:,el)) * mrm%step_seconds
         outflows(el) = outflows(el) + sum(released) * mrm%step_seconds
       end do
     end do

@@ -194,7 +194,7 @@ contains
 
       associate(p => materials(mat)%params, &
                 precipitation => Pm(el,step), &
-                temperature => Tmean(day), &
+                temperature => cell_temperature(min(el,size(cell_temperature,1,kind=ikind)),day), &
                 canopy => canopy_water(el), &
                 swe => snow_water(el), &
                 ecanopy => canopy_et(el,step), &

@@ -1,0 +1,25 @@
+// Sloping 200 m by 100 m strip, fine at the left boundary.
+Mesh.MshFileVersion = 2.2;
+Mesh.Binary = 0;
+Mesh.ElementOrder = 1;
+Point(1) = {0, 0, 100, 4};
+Point(2) = {100, 0, 99, 12};
+Point(3) = {200, 0, 98, 30};
+Point(4) = {200, 100, 98, 30};
+Point(5) = {100, 100, 99, 12};
+Point(6) = {0, 100, 100, 4};
+Line(1) = {1,2};
+Line(2) = {2,3};
+Line(3) = {3,4};
+Line(4) = {4,5};
+Line(5) = {5,6};
+Line(6) = {6,1};
+Line(7) = {2,5};
+Curve Loop(1) = {1,7,5,6};
+Curve Loop(2) = {2,3,4,-7};
+Plane Surface(1) = {1};
+Plane Surface(2) = {2};
+Physical Point("corner", 31) = {1};
+Physical Curve("boundary", 21) = {1,2,3,4,5,6};
+Physical Surface("upper", 11) = {1};
+Physical Surface("lower", 12) = {2};

@@ -208,6 +208,7 @@ module core_tools
 !       write(unit=logfile, fmt = *) "simulation time=", time
 !     end if
     flush(logfile)
+    flush(terminal)
 
   end subroutine write_log
 

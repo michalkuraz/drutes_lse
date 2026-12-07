@@ -1,0 +1,4 @@
+PASS · routed discharge comparison
+Hourly closure profiles: 0 of 8,784 outside tolerance; maximum difference 1.27897692437e-13 m³/s
+Daily cell means: 0 of 2,342,400 outside tolerance; maximum difference 4.26325641456e-14 m³/s at element 34259 on 2001-07-24
+Tolerance: 1e-08 + 1e-09 * |mRM| m³/s

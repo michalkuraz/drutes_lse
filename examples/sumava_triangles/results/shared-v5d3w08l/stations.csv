@@ -1,0 +1,7 @@
+station,name,element,easting_m,northing_m,upstream_km2,reach_element
+W1,Western headwater,3817,409062.5,5435187.5,23.078125,7633
+W2,Western tributary,17040,406937.5,5426562.5,206.4375,34079
+E1,Eastern headwater,9960,416937.5,5431062.5,11.46875,19919
+E2,Eastern tributary,19522,414187.5,5424937.5,45.421875,39043
+J,Main confluence,23953,412062.5,5421812.5,390.671875,47905
+O,Closure profile,38393,419062.5,5403062.5,600.0,76785

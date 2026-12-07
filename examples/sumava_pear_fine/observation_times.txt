@@ -1,0 +1,7 @@
+# Calendar dates of daily mean discharge maps
+2001-06-01
+2001-06-08
+2001-06-23
+2001-07-11
+2001-07-24
+2001-07-31

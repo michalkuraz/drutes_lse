@@ -6,6 +6,8 @@ module model_config
   implicit none
   private
   public :: run_configuration, read_run_config
+  logical, protected, public :: discharge_only = .false.
+  integer(kind=ikind), dimension(:), allocatable, protected, public :: profile_elements
 
   character(len=*), parameter :: global_file = 'drutes.conf/global.conf'
   character(len=*), parameter :: terrain_file = 'drutes.conf/terrain.conf'
@@ -19,6 +21,46 @@ module model_config
   end type run_configuration
 
 contains
+
+  subroutine read_output_config()
+    character(len=*), parameter :: path = 'drutes.conf/output.conf'
+    character(len=4096) :: line
+    integer(kind=ikind) :: unit, status, line_number, element
+    logical :: exists
+
+    discharge_only = .false.
+    inquire(file=path, exist=exists)
+    if (.not. exists) return
+    line_number = 0
+    open(newunit=unit, file=path, status='old', action='read')
+    call require_conf_record(unit, path, line_number, line, 'output mode')
+    select case (line)
+    case ('profiles_daily')
+      discharge_only = .true.
+      if (allocated(profile_elements)) deallocate(profile_elements)
+      allocate(profile_elements(0))
+      do
+        call next_conf_record(unit, line, line_number, status)
+        if (status == iostat_end) exit
+        if (status /= iostat_eor .or. verify(trim(adjustl(line)), '0123456789') /= 0) &
+          call conf_error(path, line_number, 'expected a positive closure-profile element ID')
+        read(line,*,iostat=status) element
+        if (status /= 0) call conf_error(path, line_number, 'invalid profile element')
+        if (element < 1 .or. any(profile_elements == element)) call conf_error(path, line_number, 'invalid or duplicate profile')
+        profile_elements = [profile_elements, element]
+      end do
+      if (size(profile_elements) == 0) call conf_error(path, line_number, 'at least one closure profile is required')
+      close(unit)
+      return
+    case ('detailed')
+      discharge_only = .false.
+    case default
+      call conf_error(path, line_number, "output mode must be 'profiles_daily' or 'detailed'")
+    end select
+    call next_conf_record(unit, line, line_number, status)
+    if (status /= iostat_end) call conf_error(path, line_number, 'unexpected extra output setting')
+    close(unit)
+  end subroutine read_output_config
 
   subroutine read_terrain_config(dem_file)
 
@@ -59,6 +101,7 @@ contains
     logical :: exists
 
     config = run_configuration()
+    call read_output_config()
     call read_terrain_config(config%dem_file)
     line_number = 0
     inquire(file=global_file, exist=exists, iostat=status, iomsg=message)

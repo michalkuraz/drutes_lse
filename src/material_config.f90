@@ -45,10 +45,18 @@ contains
         if (status /= 0) call conf_error(filename, line_number, 'invalid snow parameters')
         if (snow_switch < 0 .or. snow_switch > 1) call conf_error(filename, line_number, 'snow switch must be 0 or 1')
         params%snow_enabled = snow_switch == 1
-        call require_conf_record(unit, filename, line_number, line, 'runoff parameters', 6)
+        call require_conf_record(unit, filename, line_number, line, 'runoff parameters', 6, 8)
         read(line, *, iostat=status) params%fast_threshold, params%fast_rate, params%slow_rate, params%slow_power, &
-          params%percolation_rate, params%baseflow_rate
+          params%percolation_rate, params%baseflow_rate, params%initial_upper, params%initial_ground
+        if (status == iostat_end) then
+          params%initial_upper = 0.0_rkind
+          params%initial_ground = 0.0_rkind
+          read(line, *, iostat=status) params%fast_threshold, params%fast_rate, params%slow_rate, params%slow_power, &
+            params%percolation_rate, params%baseflow_rate
+        end if
         if (status /= 0) call conf_error(filename, line_number, 'invalid runoff parameters')
+        if (.not. all(ieee_is_finite([params%initial_upper, params%initial_ground])) .or. &
+          min(params%initial_upper, params%initial_ground) < 0) call invalid_config('invalid initial reservoir storage')
         call validate_material(params)
         if (any(materials(:region-1)%params%id == params%id)) call invalid_config('duplicate material ID')
         if (layer_count < 0 .or. (layer_count == 0 .and. params%sealed < 1.0_rkind)) then

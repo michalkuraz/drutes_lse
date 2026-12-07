@@ -1,0 +1,8 @@
+{
+  "triangles": 76800,
+  "outlet_triangle": 76785,
+  "conditioned_triangles": 1038,
+  "maximum_fill_m": 5.3457187661426815,
+  "uphill_links_on_original_terrain": 543,
+  "maximum_uphill_link_m": 5.3457187661426815
+}

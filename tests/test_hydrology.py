@@ -77,13 +77,14 @@ class HydrologyScenarios(unittest.TestCase):
         cls.exe = build / ("nour_model.exe" if os.name == "nt" else "nour_model")
 
     def run_model(self, name, mesh=SINGLE_TRIANGLE, weather=None, args=(), error_line=None, error_text=None,
-                  global_conf=None, routing_conf=None, materials_conf=None, mesh_name="mesh.txt", terrain_conf=None):
+                  global_conf=None, routing_conf=None, materials_conf=None, mesh_name="mesh.txt", terrain_conf=None,
+                  output_mode=None):
         directory = self.workspace / name
         directory.mkdir()
         (directory / mesh_name).write_text(mesh, encoding="ascii")
         if weather is not None:
             (directory / "meteo.csv").write_text(weather, encoding="ascii")
-        if any(config is not None for config in (global_conf, routing_conf, materials_conf, terrain_conf)):
+        if any(config is not None for config in (global_conf, routing_conf, materials_conf, terrain_conf, output_mode)):
             config_dir = directory / "drutes.conf"
             config_dir.mkdir()
             if global_conf is not None:
@@ -94,6 +95,8 @@ class HydrologyScenarios(unittest.TestCase):
                 shutil.copy2(materials_conf, config_dir / "materials.conf")
             if terrain_conf is not None:
                 (config_dir / "terrain.conf").write_text(terrain_conf, encoding="utf-8")
+            if output_mode is not None:
+                (config_dir / "output.conf").write_text(output_mode+"\n", encoding="ascii")
         with (directory / "model.log").open("w", encoding="utf-8") as log:
             result = subprocess.run(
                 [str(self.exe), *args], cwd=directory, stdout=log, stderr=subprocess.STDOUT
@@ -114,6 +117,46 @@ class HydrologyScenarios(unittest.TestCase):
     def close(self, actual, expected, tolerance=1e-10):
         if not math.isclose(actual, expected, rel_tol=1e-11, abs_tol=tolerance):
             self.fail(f"{actual:.17g} != {expected:.17g} (absolute tolerance {tolerance:g})")
+
+    def test_streamed_discharge_matches_detailed_history(self):
+        case = dict(mesh=four_triangles((40,10,20,5,0,3)), weather=forcing([8,0,30],0.3),
+                    routing_conf=routing_config("mrm"))
+        full = self.run_model("history-full", **case)
+        compact = self.run_model("history-compact", output_mode="profiles_daily\n4\n1", **case)
+        history = {(int(r["step"]), int(r["element"])): r["NodeDischarge_m3s"]
+                   for r in rows(full, "routing_results.csv")}
+        profile = list(rows(compact, "closure_profiles.csv"))
+        self.assertEqual(len(profile), 72 * 2)
+        for record, (hour, element) in zip(profile, ((h,e) for h in range(1,73) for e in (4,1)), strict=True):
+            self.assertEqual((record["hour_ending"], record["element"]), (hour, element))
+            self.close(record["discharge_m3s"], history[hour, element])
+        mesh = (compact/"daily_routed_runoff.msh").read_text().splitlines()
+        self.assertEqual(mesh[:5], ["$MeshFormat", "2.2 0 8", "$EndMeshFormat", "$Nodes", "6"])
+        self.assertEqual(mesh[mesh.index("$Elements")+1], "4")
+        frames = [n for n, line in enumerate(mesh) if line == "$ElementData"]
+        self.assertEqual(len(frames), 3)
+        for day, n in enumerate(frames):
+            self.assertEqual(mesh[n+4:n+9], [str(day+1), "3", str(day), "1", "4"])
+            for element, line in enumerate(mesh[n+9:n+13], 1):
+                tag, mean = line.split()
+                self.assertEqual(int(tag), element)
+                self.close(float(mean), math.fsum(history[h,element] for h in range(day*24+1, day*24+25))/24)
+            self.assertEqual(mesh[n+13], "$EndElementData")
+        self.assertEqual({f.name for f in compact.glob("*.csv")}, {"closure_profiles.csv", "meteo.csv"})
+
+    def test_compact_run_log(self):
+        case = self.run_model("logging", weather=forcing([0, 8, 0], 0.3))
+        terminal = (case / "model.log").read_text()
+        log = (case / "DRUtES.log").read_text()
+        for text in (terminal, log):
+            self.assertIn("Number of nodes:", text)
+            self.assertIn("Writing storage_balance.csv", text)
+            self.assertIn("100.0% done", text)
+            self.assertIn("Elapsed wall time", text)
+            self.assertIn("Model run completed successfully.", text)
+            self.assertLessEqual(text.count("% done"), 21)
+            self.assertNotIn("WATER BALANCE AT TIME STEP", text)
+        self.assertRegex(log, r"\d{4}/\d{2}/\d{2}")
 
     def check_water_balance(self, directory, rainfall, initial_soil_mm):
         areas = [r["area"] for r in rows(directory, "element_properties.csv")]
@@ -255,6 +298,52 @@ class HydrologyScenarios(unittest.TestCase):
             terrain_conf=(ROOT / "drutes.conf" / "terrain.conf").read_text(),
         )
         self.check_water_balance(directory, rainfall, initial_soil_mm=320)
+
+    def test_gmsh_nonuniform_triangles(self):
+        # Regenerate with: gmsh graded.geo -2 -format msh2 -o graded.msh
+        mesh = (ROOT / "tests" / "gmsh2_nonuniform" / "graded.msh").read_text()
+        lines = mesh.splitlines()
+        nodes = {}
+        for line in lines[lines.index("$Nodes") + 2:lines.index("$EndNodes")]:
+            tag, x, y, z = line.split()
+            nodes[int(tag)] = (float(x), float(y), float(z))
+        triangles = []
+        for line in lines[lines.index("$Elements") + 2:lines.index("$EndElements")]:
+            _, kind, tag_count, *fields = map(int, line.split())
+            if kind == 2:
+                triangles.append((fields[0], fields[tag_count:]))
+
+        runoff = self.workspace / "graded-runoff.csv"
+        runoff.write_text("step,element,runoff_mm\n" + "".join(
+            f"1,{element},1\n" for element in range(1, len(triangles) + 1)))
+        case = self.run_model("graded-gmsh", mesh, mesh_name="graded.msh",
+                              global_conf=global_config("replay", mesh="graded.msh", runoff=runoff))
+        cells = list(rows(case, "element_properties.csv"))
+        areas = {11: [], 12: []}
+        for element, ((material, vertices), cell) in enumerate(zip(triangles, cells, strict=True), 1):
+            (x0, y0, z0), (x1, y1, z1), (x2, y2, z2) = (nodes[v] for v in vertices)
+            area = abs((x1-x0)*(y2-y0) - (x2-x0)*(y1-y0)) / 2
+            self.assertEqual(cell["element"], element)
+            self.assertEqual(cell["material_id"], material)
+            self.assertAlmostEqual(cell["area"], area, delta=5e-9 * area)
+            self.assertAlmostEqual(cell["average_altitude"], (z0 + z1 + z2) / 3, places=6)
+            self.assertAlmostEqual(cell["slope"], 0.01, places=8)
+            areas[material].append(cell["area"])
+        for region in areas.values():
+            self.assertAlmostEqual(sum(region), 10000, places=4)
+        self.assertGreater(max(areas[12]) / min(areas[11]), 10)
+
+        across_interface = 0
+        for edge in rows(case, "flow_graph.csv"):
+            if edge["fraction"] > 0 and edge["downstream_element"] > 0:
+                source = triangles[int(edge["element"]) - 1]
+                target = triangles[int(edge["downstream_element"]) - 1]
+                self.assertEqual(len(set(source[1]).intersection(target[1])), 2)
+                across_interface += source[0] != target[0]
+        self.assertGreater(across_interface, 0)
+        outlet, = rows(case, "outlet_hydrograph.csv")
+        stored = math.fsum(row["RoutingStorage_m3"] for row in rows(case, "routing_results.csv"))
+        self.close(stored + outlet["outlet_volume_m3"], 20.0)
 
     def test_gmsh_sparse_ids_and_materials(self):
         mesh = """$MeshFormat
@@ -435,6 +524,37 @@ $EndElements
     def test_closed_sink_retains_impulse(self):
         self.check_impulse("closed-sink", four_triangles((0, 0, 0, 1, 1, 1)), 0.043, retained=0.043)
 
+    def test_shared_reach_receives_unequal_triangle_contributions(self):
+        mesh = four_triangles((3, 4, 5, 1, 2, 6))
+        header = "element,downstream,length_m,celerity_m_s\n"
+        network = self.workspace / "shared_network.csv"
+        network.write_text(header + "1,3,1800,1\n2,1,0,0\n3,0,0,0\n4,3,0,0\n")
+        # Triangle areas are 12, 9, 12 and 10 m2. Isolate a donor-only pulse
+        # and a local outlet pulse to detect incorrect depth sums or extra lag.
+        runoff = self.workspace / "shared_runoff.csv"
+        depths = [(0, 4, 0, 3)] + [(0, 0, 0, 0)] * 23
+        runoff.write_text("step,element,runoff_mm\n" + "".join(
+            f"{h},{el},{v}\n" for h, row in enumerate(depths, 1) for el, v in enumerate(row, 1)))
+        conf = global_config("replay", runoff=runoff)
+        case = self.run_model("shared-reaches", mesh, global_conf=conf,
+                              routing_conf=routing_config("mrm_shared", network))
+        output = list(rows(case, "routing_results.csv"))
+        for k in range(24):
+            reach1, land2, reach3, land4 = output[k*4:k*4+4]
+            self.close(reach1["NodeDischarge_m3s"], 0.036 / 3600 if k == 0 else 0)
+            self.close(land2["NodeDischarge_m3s"], reach1["NodeDischarge_m3s"])
+            self.close(land4["NodeDischarge_m3s"], reach3["NodeDischarge_m3s"])
+            self.close(land2["Qout_m3"], 0.036 if k == 0 else 0)
+            self.close(land4["Qout_m3"], 0.030 if k == 0 else 0)
+            for cell in (reach1, land2, reach3, land4):
+                self.close(cell["RoutingResidual_m3"], 0)
+        self.close(sum(r["outlet_volume_m3"] for r in rows(case,"outlet_hydrograph.csv")) +
+                   sum(r["RoutingStorage_m3"] for r in output[-4:]), 0.066)
+        network.write_text(header + "1,3,1800,1\n2,1,0,0\n3,0,0,0\n4,2,0,0\n")
+        self.run_model("invalid-group-chain", mesh, global_conf=conf,
+                       routing_conf=routing_config("mrm_shared", network),
+                       error_text="Network links must terminate at a routing reach")
+
     def test_mrm_matched_runoff_against_reference_recurrence(self):
         mesh = four_triangles((3, 4, 5, 1, 2, 6))
         areas = [12, 9, 12, 10]
@@ -589,7 +709,7 @@ $EndElements
 
     def test_invalid_routing_configuration(self):
         for name, config, error in (
-            ("unknown-router", routing_config("other"), "method must be 'linear' or 'mrm'"),
+            ("unknown-router", routing_config("other"), "method must be 'linear', 'mrm' or 'mrm_shared'"),
             ("zero-celerity", routing_config("mrm", celerity=0), "mRM celerity must be finite and positive"),
             ("unknown-network-choice", "linear\nother\n", "network choice must be 'y' or 'n'"),
             ("extra-routing-record", "linear\nn\n3600\nextra\n", "unexpected extra routing record"),

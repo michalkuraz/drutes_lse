@@ -74,14 +74,14 @@ contains
     end do
   end subroutine next_conf_record
 
-  subroutine require_conf_record(unit, filename, line_number, line, description, field_count)
+  subroutine require_conf_record(unit, filename, line_number, line, description, field_count, alternative_count)
 
     use, intrinsic :: iso_fortran_env, only: iostat_eor
     integer(kind=ikind), intent(in) :: unit
     integer(kind=ikind), intent(inout) :: line_number
     character(len=*), intent(in) :: filename, description
     character(len=*), intent(out) :: line
-    integer(kind=stdikind), intent(in), optional :: field_count
+    integer(kind=stdikind), intent(in), optional :: field_count, alternative_count
     integer(kind=ikind) :: status, fields, i
     logical :: in_field, in_space
 
@@ -95,6 +95,9 @@ contains
       if (.not. in_space .and. .not. in_field) fields = fields + 1
       in_field = .not. in_space
     end do
+    if (present(alternative_count)) then
+      if (fields == alternative_count) fields = field_count
+    end if
     if (fields /= field_count .or. scan(line, ',/*') /= 0) &
       call conf_error(filename, line_number, 'invalid '//description)
   end subroutine require_conf_record

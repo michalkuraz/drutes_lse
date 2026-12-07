@@ -30,10 +30,11 @@ contains
     if (ios /= 0) error stop 'Cannot read mesh header'
     if (trim(adjustl(element_row)) == '$MeshFormat') then
       call read_gmsh_v2(fileid, filename, nodes, cells, elements%kolik)
+      if (cells(4,1) /= 0) elements%sides = 4
       call mesh_allocater()
       do i = 1, elements%kolik
-        elements%data(i,:3) = cells(:3,i)
-        elements%material(i) = cells(4,i)
+        elements%data(i,:) = cells(:4,i)
+        elements%material(i) = cells(5,i)
       end do
       close(fileid)
       return
@@ -100,7 +101,7 @@ contains
     if (.not. allocated(elements%avgalt))     allocate(elements%avgalt(elements%kolik))
     if (.not. allocated(elements%slope))      allocate(elements%slope(elements%kolik))
     if (.not. allocated(elements%overflow))   allocate(elements%overflow(elements%kolik))
-    if (.not. allocated(elements%neighbours)) allocate(elements%neighbours(elements%kolik, 3))
+    if (.not. allocated(elements%neighbours)) allocate(elements%neighbours(elements%kolik, elements%sides))
     if (.not. allocated(elements%upstream))   allocate(elements%upstream(elements%kolik))
     if (.not. allocated(elements%downstream)) allocate(elements%downstream(elements%kolik))
     if (.not. allocated(elements%hydrobal))   allocate(elements%hydrobal(elements%kolik))
@@ -145,12 +146,18 @@ contains
     character(len=*), parameter :: numeric = '0123456789+-.eEdD'
     real(kind=rkind), dimension(8) :: row
 
-    allocate(meteodata(1))
+
     open(newunit=unit, file=filename, status='old', action='read', iostat=ios)
     if (ios /= 0) error stop 'Cannot open meteorological CSV'
     ! Require end-of-record so a line longer than the buffer cannot be truncated.
     read(unit, '(A)', advance='no', iostat=ios) line
     if (ios /= iostat_eor) error stop 'Cannot read meteorological CSV header'
+    if (trim(line) == 'day,element,rain_mm,tmean_c,pet_mm') then
+      call read_cell_weather(unit)
+      close(unit)
+      return
+    end if
+    allocate(meteodata(1))
     line_no = 1
     previous_day = 0
     do
@@ -202,6 +209,44 @@ contains
     if (n_meteo_days < 1) error stop 'Meteorological CSV contains no data'
   end subroutine read_meteodata_csv
 
+  subroutine read_cell_weather(unit)
+
+    integer(kind=ikind), intent(in) :: unit
+    integer(kind=ikind) :: day, el, ncell, d, e, status
+    real(kind=rkind), dimension(3) :: weather
+    character(len=512) :: record
+    character(len=1) :: extra
+
+    read(unit, '(A)', iostat=status) record
+    if (status /= 0) error stop 'Missing gridded weather dimensions'
+    read(record, *, iostat=status) n_meteo_days, ncell
+    if (status /= 0) error stop 'Malformed gridded weather dimensions'
+    if (ncell /= elements%kolik .or. n_meteo_days < 1) error stop 'Invalid gridded weather dimensions'
+    allocate(cell_rain(ncell,n_meteo_days), cell_temperature(ncell,n_meteo_days), pet_daily(ncell,n_meteo_days))
+    do day = 1, n_meteo_days
+      do el = 1, ncell
+        read(unit, '(A)', advance='no', iostat=status) record
+        if (status /= iostat_eor) error stop 'Incomplete gridded weather record'
+        if (count([(record(d:d) == ',', d=1,len_trim(record))]) /= 4) error stop 'Invalid gridded weather columns'
+        d = 0
+        e = 0
+        weather = ieee_value(0.0_rkind, ieee_quiet_nan)
+        read(record, *, iostat=status) d, e, weather, extra
+        if (status /= iostat_end .or. d /= day .or. e /= el) error stop 'Invalid gridded weather order'
+        if (.not. all(ieee_is_finite(weather))) error stop 'Missing gridded weather value'
+        if (weather(1) < 0 .or. weather(3) < 0) error stop 'Negative rain or PET'
+        cell_rain(el,day) = weather(1)
+        cell_temperature(el,day) = weather(2)
+        pet_daily(el,day) = weather(3)
+      end do
+    end do
+    do
+      read(unit, '(A)', iostat=status) record
+      if (status == iostat_end) exit
+      if (status /= 0 .or. len_trim(record) /= 0) error stop 'Unexpected trailing gridded weather'
+    end do
+  end subroutine read_cell_weather
+
   subroutine invalid_forcing(line_no)
 
     integer(kind=ikind), intent(in) :: line_no
@@ -212,10 +257,12 @@ contains
 
   subroutine init_hydro(uh_run, runoff_steps, meteo_file)
 
+    use model_config, only: discharge_only
+
     logical, intent(in) :: uh_run
     integer(kind=ikind), intent(in) :: runoff_steps
     character(len=*), intent(in) :: meteo_file
-    integer(kind=ikind) :: el, day, ne
+    integer(kind=ikind) :: el, day, ne, history_steps
     integer(kind=ikind), parameter :: uh_response_days = 355_ikind
     integer(kind=ikind) :: layer, mat
     real(kind=rkind) :: initial_theta
@@ -235,26 +282,32 @@ contains
     end if
     ntot_days = real(n_steps, rkind) * dt_days
 
-    allocate(Qin_result(ne,n_steps), Qout_result(ne,n_steps), Overflow_result(ne,n_steps))
-    allocate(Storage_result(ne,n_steps), deltas(ne,n_steps), outlet_Q_m3s(n_steps), outlet_Q(n_steps))
+    history_steps = merge(1_ikind, n_steps, discharge_only)
+    allocate(Qin_result(ne,history_steps), Qout_result(ne,history_steps), Overflow_result(ne,history_steps))
+    allocate(Storage_result(ne,history_steps), deltas(ne,history_steps), outlet_Q_m3s(n_steps), outlet_Q(n_steps))
     if (uh_run .or. routing_only) return
 
-    allocate(precip(n_meteo_days), G(ne), source=0.0_rkind)
-    allocate(pet_daily(ne,n_meteo_days))
-    allocate(Tmax(n_meteo_days), Tmin(n_meteo_days), Tmean(n_meteo_days))
-    allocate(RHmax(n_meteo_days), RHmin(n_meteo_days), uz(n_meteo_days))
-    precip = meteodata(1)%rainfall%data(:n_meteo_days)
-    Tmax = meteodata(1)%Tmax%data(:n_meteo_days)
-    Tmin = meteodata(1)%Tmin%data(:n_meteo_days)
-    Tmean = 0.5_rkind * (Tmax + Tmin)
-    RHmax = meteodata(1)%RHmax%data(:n_meteo_days)
-    RHmin = meteodata(1)%RHmin%data(:n_meteo_days)
-    uz = meteodata(1)%wind%data(:n_meteo_days)
-    do day = 1, n_meteo_days
-      do el = 1, ne
-        pet_daily(el,day) = penman_monteith(el,day)
+    if (.not. allocated(cell_rain)) then
+      allocate(precip(n_meteo_days), G(ne), source=0.0_rkind)
+      allocate(pet_daily(ne,n_meteo_days))
+      allocate(Tmax(n_meteo_days), Tmin(n_meteo_days), Tmean(n_meteo_days))
+      allocate(RHmax(n_meteo_days), RHmin(n_meteo_days), uz(n_meteo_days))
+      precip = meteodata(1)%rainfall%data(:n_meteo_days)
+      Tmax = meteodata(1)%Tmax%data(:n_meteo_days)
+      Tmin = meteodata(1)%Tmin%data(:n_meteo_days)
+      Tmean = 0.5_rkind * (Tmax + Tmin)
+      RHmax = meteodata(1)%RHmax%data(:n_meteo_days)
+      RHmin = meteodata(1)%RHmin%data(:n_meteo_days)
+      uz = meteodata(1)%wind%data(:n_meteo_days)
+      do day = 1, n_meteo_days
+        do el = 1, ne
+          pet_daily(el,day) = penman_monteith(el,day)
+        end do
       end do
-    end do
+      allocate(cell_rain(1,n_meteo_days), cell_temperature(1,n_meteo_days))
+      cell_rain(1,:) = precip
+      cell_temperature(1,:) = Tmean
+    end if
 
     allocate(soil_profiles(ne), Ssoil(ne), canopy_water(ne), snow_water(ne))
     do el = 1, ne
@@ -266,7 +319,10 @@ contains
       do layer = 1, size(materials(mat)%layers)
         associate(params => materials(mat)%layers(layer))
           initial_theta = params%initial_theta
-          if (initial_theta < 0.0_rkind) initial_theta = meteodata(1)%soilcontent%data(1)
+          if (initial_theta < 0.0_rkind) then
+            if (.not. allocated(meteodata)) error stop 'Gridded weather requires explicit initial soil moisture'
+            initial_theta = meteodata(1)%soilcontent%data(1)
+          end if
           if (initial_theta > params%saturation .and. materials(mat)%params%sealed < 1.0_rkind) then
             write(error_unit, '(A,I0,A,I0)') 'Initial soil water exceeds saturation for material ', &
               materials(mat)%params%id, ', soil layer ', layer
@@ -279,12 +335,20 @@ contains
       end do
     end do
     allocate(Ssurf(ne), Ssub(ne), Sgw(ne), source=0.0_rkind)
-    allocate(Pm(ne,n_steps), E_m(ne,n_steps), If_m(ne,n_steps))
-    allocate(recharge(ne,n_steps), E_soil(ne,n_steps), E_surf(ne,n_steps), local_residual(ne,n_steps))
-    allocate(q1(ne,n_steps), q2(ne,n_steps), q3(ne,n_steps), pc(ne,n_steps), bf(ne,n_steps))
-    allocate(dSsurf(ne,n_steps), dSsoil(ne,n_steps), dSsub(ne,n_steps), dSgw(ne,n_steps), total_deltaS(ne,n_steps))
-    allocate(Ssurf_hist(ne,n_steps), Ssoil_hist(ne,n_steps), Ssub_hist(ne,n_steps), Sgw_hist(ne,n_steps))
-    allocate(canopy_hist(ne,n_steps), swe_hist(ne,n_steps), dCanopy(ne,n_steps), dSnow(ne,n_steps))
-    allocate(canopy_et(ne,n_steps), snowfall(ne,n_steps), snowmelt(ne,n_steps), liquid_input(ne,n_steps), throughfall(ne,n_steps))
+    do el = 1, ne
+      mat = element_material_index(el)
+      Ssub(el) = materials(mat)%params%initial_upper
+      Sgw(el) = materials(mat)%params%initial_ground
+    end do
+    allocate(Pm(ne,history_steps), E_m(ne,history_steps), If_m(ne,history_steps))
+    allocate(recharge(ne,history_steps), E_soil(ne,history_steps), E_surf(ne,history_steps), local_residual(ne,history_steps))
+    allocate(q1(ne,history_steps), q2(ne,history_steps), q3(ne,history_steps), pc(ne,history_steps), bf(ne,history_steps))
+    allocate(dSsurf(ne,history_steps), dSsoil(ne,history_steps), dSsub(ne,history_steps), &
+      dSgw(ne,history_steps), total_deltaS(ne,history_steps))
+    allocate(Ssurf_hist(ne,history_steps), Ssoil_hist(ne,history_steps), &
+      Ssub_hist(ne,history_steps), Sgw_hist(ne,history_steps))
+    allocate(canopy_hist(ne,history_steps), swe_hist(ne,history_steps), dCanopy(ne,history_steps), dSnow(ne,history_steps))
+    allocate(canopy_et(ne,history_steps), snowfall(ne,history_steps), snowmelt(ne,history_steps), &
+      liquid_input(ne,history_steps), throughfall(ne,history_steps))
   end subroutine init_hydro
 end module hydrotools

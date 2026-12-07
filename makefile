@@ -2,11 +2,16 @@
 
 
 FC     = gfortran
-FFLAGS = -std=f2018 -fimplicit-none -fcoarray=single -fbounds-check -fbacktrace -g -g3 -fdefault-real-8 -O0 -finit-real=nan -Wsurprising
+FFLAGS = -std=f2018 -fimplicit-none -fcoarray=single -fdefault-real-8 -Wsurprising
+ifeq ($(BUILD),release)
+FFLAGS += -O2 -ffp-contract=off -fbacktrace
+else
+FFLAGS += -fbounds-check -fbacktrace -g3 -O0 -finit-real=nan
+endif
 FFLAGS += -Werror=line-truncation
 
 OBJS = typy.o smartarray.o globals.o core_tools.o debug_tools.o readtools.o printtools.o tools.o \
-     model_config.o material_config.o hydrofnc.o gmsh_mesh.o hydrotools.o routing_revised.o solver_revised.o hydroprint.o \
+     model_config.o material_config.o hydrofnc.o gmsh_mesh.o hydrotools.o routing_revised.o discharge_output.o solver_revised.o hydroprint.o \
      terrain_dem.o nour_revised.o
 
 TARGET = nour_model
@@ -48,7 +53,7 @@ tools.o: src/tools.f90 typy.o globals.o
 gmsh_mesh.o: src/gmsh_mesh.f90 typy.o globals.o
 	$(FC) $(FFLAGS) -c src/gmsh_mesh.f90
 
-hydrotools.o: src/hydrotools.f90 typy.o globals.o tools.o readtools.o hydrofnc.o gmsh_mesh.o
+hydrotools.o: src/hydrotools.f90 typy.o globals.o tools.o readtools.o hydrofnc.o gmsh_mesh.o model_config.o
 	$(FC) $(FFLAGS) -c src/hydrotools.f90
 
 hydrofnc.o: src/hydrofnc.f90 typy.o globals.o 
@@ -63,7 +68,10 @@ model_config.o: src/model_config.f90 typy.o readtools.o
 routing_revised.o: src/routing_revised.f90 typy.o globals.o hydrotools.o hydrofnc.o tools.o readtools.o
 	$(FC) $(FFLAGS) -c src/routing_revised.f90
 
-solver_revised.o: src/solver_revised.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing_revised.o
+discharge_output.o: src/discharge_output.f90 typy.o globals.o model_config.o routing_revised.o
+	$(FC) $(FFLAGS) -c src/discharge_output.f90
+
+solver_revised.o: src/solver_revised.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing_revised.o printtools.o discharge_output.o
 	$(FC) $(FFLAGS) -c src/solver_revised.f90
 
 hydroprint.o: src/hydroprint.f90 typy.o globals.o tools.o hydrotools.o hydrofnc.o routing_revised.o solver_revised.o

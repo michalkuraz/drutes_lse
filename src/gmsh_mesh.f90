@@ -68,17 +68,17 @@ contains
   ! Adapted from drutes-dev, src/tools/read_inputs.f90, read_2dmesh_gmsh.
   ! Unit is positioned immediately after $MeshFormat.
 
-  subroutine read_gmsh_v2(unit, filename, mesh_nodes, cells, triangles)
+  subroutine read_gmsh_v2(unit, filename, mesh_nodes, cells, cell_count)
 
     integer(kind=stdikind), intent(in) :: unit
     character(*), intent(in) :: filename
     type(nodes_str), intent(out) :: mesh_nodes
     integer(kind=ikind), dimension(:,:), allocatable, intent(out) :: cells
-    integer(kind=ikind), intent(out) :: triangles
+    integer(kind=ikind), intent(out) :: cell_count
     type(tag_map) :: node_map, element_map
     character(:), allocatable :: line
     integer(kind=ikind) :: total, row, id, tag_count, physical
-    integer(kind=ikind), dimension(3) :: vertices
+    integer(kind=ikind), dimension(4) :: vertices
     integer(kind=ikind), dimension(:), allocatable :: fields
     integer(kind=ikind) :: line_no, ios, binary, data_size, n, vertex_count, k
     real(kind=rkind) :: version
@@ -113,8 +113,8 @@ contains
     call read_count(total)
     if (total < 1) call fail('mesh contains no elements')
     call init_map(element_map, total)
-    allocate(cells(4,total), fields(8))
-    triangles = 0
+    allocate(cells(5,total), fields(8))
+    cell_count = 0
     do row = 1, total
       call next_line()
       n = field_count(line)
@@ -135,14 +135,17 @@ contains
         vertex_count = 2
       case (2)  ! Three-node triangle
         vertex_count = 3
+      case (3)  ! Four-node quadrilateral
+        vertex_count = 4
       case default
-        call fail('unsupported element type; export first-order triangles, lines and points only')
+        call fail('unsupported element type; export first-order surface elements')
       end select
       tag_count = fields(3)
       if (tag_count /= n-3-vertex_count .or. tag_count < 0) call fail('wrong tag or vertex count')
       physical = 0
       if (tag_count > 0) physical = fields(4)
       if (physical < 0) call fail('negative physical tag')
+      vertices = 0
       do k = 1, vertex_count
         vertices(k) = lookup(node_map, fields(n-vertex_count+k))
         if (vertices(k) == 0) call fail('element references an unknown node ID')
@@ -151,13 +154,16 @@ contains
       case (2)
         mesh_nodes%edge(vertices(1)) = physical
         mesh_nodes%edge(vertices(2)) = physical
-      case (3)
-        triangles = triangles + 1
-        cells(:,triangles) = [vertices, physical]
+      case (3,4)
+        if (cell_count > 0) then
+          if ((cells(4,1) == 0) .neqv. (vertex_count == 3)) call fail("unsupported element type mixture")
+        end if
+        cell_count = cell_count + 1
+        cells(:,cell_count) = [vertices, physical]
       end select
     end do
     call expect('$EndElements')
-    if (triangles == 0) call fail('mesh contains no three-node triangles')
+    if (cell_count == 0) call fail('mesh contains no surface cells')
   contains
 
     subroutine fail(message)

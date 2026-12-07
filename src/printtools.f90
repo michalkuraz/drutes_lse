@@ -22,14 +22,91 @@
 !<
 
 module printtools
-  use typy, only: stdikind
+  use typy, only: stdikind, ikind, rkind
+  private
   public :: progressbar
   public :: time2finish
   public :: printtime
   public :: print_logo
   public :: print_logo_small
+  public :: start_run_log, start_solve_log, report_solve_progress, finish_run_log
+
+  type :: run_clock
+    integer(kind=ikind) :: started, solve_started, rate, bucket
+  end type run_clock
+  type(run_clock), private :: clock
 
 contains
+
+  subroutine start_run_log()
+    use core_tools, only: logfile, write_log
+    implicit none
+
+    open(newunit=logfile, file='DRUtES.log', action='write', status='replace')
+    call system_clock(clock%started, clock%rate)
+    call print_logo()
+    call print_logo(logfile)
+    call write_log('DRUtES LSE is initializing, reading input files')
+  end subroutine start_run_log
+
+
+  subroutine start_solve_log()
+    use core_tools, only: write_log
+    implicit none
+
+    call system_clock(clock%solve_started)
+    clock%bucket = -1
+    call write_log('Starting hydrological simulation...')
+  end subroutine start_solve_log
+
+
+  subroutine report_solve_progress(step)
+    use globals, only: n_steps, dt_hours
+    use core_tools, only: write_log
+    implicit none
+
+    integer(kind=ikind), intent(in) :: step
+    integer(kind=ikind) :: tick, bucket
+    real(kind=rkind) :: elapsed
+    character(len=192) :: message
+
+    bucket = floor(20.0_rkind * step / n_steps, kind=ikind)
+    if (bucket == clock%bucket) return
+    clock%bucket = bucket
+    call system_clock(tick)
+    elapsed = real(tick - clock%solve_started, rkind) / clock%rate
+    write(message,'(a,i0,a,i0,a,f0.1,a,f5.1,a,f0.1,a)') 'Step ', step, '/', n_steps, &
+      ' | simulation time ', step * dt_hours, ' h | ', 100.0_rkind * step / n_steps, &
+      '% done | estimated solve time remaining ', elapsed * (n_steps - step) / step, ' s'
+    call write_log(trim(message))
+  end subroutine report_solve_progress
+
+
+  subroutine finish_run_log()
+    use core_tools, only: write_log, logfile
+    implicit none
+
+    integer(kind=ikind) :: tick, unit, status
+    character(len=160) :: line
+
+    call system_clock(tick)
+    write(line,'(a,f0.2,a)') 'Elapsed wall time = ', real(tick - clock%started, rkind) / clock%rate, ' s'
+    call write_log(trim(line))
+    open(newunit=unit, file='/proc/self/status', status='old', action='read', iostat=status)
+    if (status == 0) then
+      do
+        read(unit,'(a)',iostat=status) line
+        if (status /= 0) exit
+        if (index(line,'VmHWM:') == 1) then
+          call write_log('Peak resident memory (Linux VmHWM) '//trim(adjustl(line(7:))))
+          exit
+        end if
+      end do
+      close(unit)
+    end if
+    call write_log('Model run completed successfully.')
+    close(logfile)
+  end subroutine finish_run_log
 
   !> if default output is stdout, then this procedure prints nice progress bar
 

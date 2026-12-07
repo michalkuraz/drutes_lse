@@ -1,2 +1,5 @@
-mesh,minimum_cells,best_accepted_cells
-upper-15.625m-W1,68580,837
+mesh,generation,coarse_m,fine_m,upper_fraction,headwaters,minimum_cells,best_accepted_cells
+de-00-0004,0,3991,35.5,0.195,both,66887,837
+de-01-0005,1,4583,122.375,0.14166666666666666,both,4511,837
+de-01-0006,1,1091,18.25,0.36833333333333335,both,414297,837
+de-01-0007,1,5959,56.0,0.36,W1,43081,837

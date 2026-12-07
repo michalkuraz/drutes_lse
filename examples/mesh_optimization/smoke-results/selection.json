@@ -16,8 +16,17 @@
     "profiles": "uniform-reference-125m/channel/closure_profiles.csv"
   },
   "fixed_channel_reaches": 38400,
-  "candidates": 3,
-  "screened": 1,
+  "optimizer": "NumPy DE/rand/1/bin",
+  "de_settings": {
+    "size": 4,
+    "generations": 1,
+    "patience": 4,
+    "seed": 20261207
+  },
+  "final_generation": 1,
+  "stop_reason": "generation_budget",
+  "candidates": 4,
+  "screened": 4,
   "workers": 10,
   "limits": {
     "hourly_max_pct": 1.0,
@@ -26,25 +35,37 @@
     "peak_shift_h": 1
   },
   "best_tested": {
-    "mesh": "uniform-6000",
+    "mesh": "de-00-0001",
+    "generation": 0,
+    "coarse_m": 6000,
+    "fine_m": 1500.0,
+    "upper_fraction": 0.0016666666666666668,
+    "headwaters": "none",
     "cells": 837,
     "feasible": true,
     "max_neighbour_ratio": 1.4661098978157783,
     "edges_over_limit": 0,
+    "violation": 0.0,
     "hourly_max_pct": 0.0009011954697108079,
     "peak_pct": 2.0922628213529056e-05,
     "volume_pct": 5.011708661406544e-05,
     "peak_shift_h": 0
   },
   "best_zoned": {
-    "mesh": "graded-3000-750-25-both",
-    "cells": 2148,
+    "mesh": "de-00-0001",
+    "generation": 0,
+    "coarse_m": 6000,
+    "fine_m": 1500.0,
+    "upper_fraction": 0.0016666666666666668,
+    "headwaters": "none",
+    "cells": 837,
     "feasible": true,
-    "max_neighbour_ratio": 1.4691222438497014,
+    "max_neighbour_ratio": 1.4661098978157783,
     "edges_over_limit": 0,
-    "hourly_max_pct": 0.0007265559897708075,
-    "peak_pct": 5.883568773021459e-06,
-    "volume_pct": 1.7163806453890373e-05,
+    "violation": 0.0,
+    "hourly_max_pct": 0.0009011954697108079,
+    "peak_pct": 2.0922628213529056e-05,
+    "volume_pct": 5.011708661406544e-05,
     "peak_shift_h": 0
   }
 }

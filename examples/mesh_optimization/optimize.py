@@ -15,6 +15,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from shapely.geometry import shape
 
+from evolution import evolve, mesh_spec
 from geometry import Basin, mesh_arrays, write_geometry
 from progress import Progress
 
@@ -113,19 +114,6 @@ def metrics(reference, current, stations, limits=LIMITS):
     return results
 
 
-def designs(smoke):
-    coarse = ("uniform-6000",(6000,6000,0,"none"))
-    control = ("forcing-aligned",(1000,1000,0,"aligned"))
-    if smoke:
-        return [coarse, ("graded-3000-750-25-both",(3000,750,.25,"both")), control]
-    result = [coarse, ("uniform-3000",(3000,3000,0,"none")), ("uniform-1000",(1000,1000,0,"none"))]
-    for outer, inner in ((6000,1000),(6000,500),(3000,750)):
-        for percent in (15,35):
-            for head in ("none","W1","E1","both"):
-                result.append((f"graded-{outer}-{inner}-{percent}-{head}",(outer,inner,percent/100,head)))
-    return result+[control]
-
-
 def plot_best(case, reference, current, stations, out, prefix):
     xyz, tri = mesh_arrays(case/"mesh.msh",2)
     fig,ax = plt.subplots(figsize=(7,8),layout="constrained")
@@ -171,7 +159,7 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mes
         cells = weights.shape[0]
         progress.context["cells"] = cells
         grading = json.loads((case/"grading.json").read_text())
-        if case.name.startswith("upper-"):
+        if case.name.startswith("de-"):
             _,fine,upper,head = spec
             mask = basin.fine_core(upper,head)[basin.tile_ids]
             touches_core = (weights @ mask.astype(float)) > 0
@@ -315,77 +303,100 @@ def experiment(mode, out, log):
         driver = out/"build/mesh_experiment"
         basin = Basin(BASE/"drutes",stations)
         weather = load_forcing(BASE/"drutes/weather.csv",days,len(basin.xy))
-        trials = designs(smoke)
-        with (HERE/"smoke-results/server-design-grading.csv").open() as f:
-            counts = {r["mesh"]:int(r["cells"]) for r in csv.DictReader(f)}
-        planned = [(name,counts.get(name,2148),hours) for name,_ in trials]
-        upper_batches = []
-        lower_bounds = {}
-        for fine in ([15.625] if smoke else [125.,62.5,31.25,15.625]):
-            batch = []
-            for upper,head in ([(0,"W1")] if smoke else [(0,"W1"),(0,"E1"),(0,"both"),(.15,"none")]):
-                name = f"upper-{fine:g}m-{head if head!='none' else 'high-terrain'}"
-                area = int(basin.fine_core(upper,head).sum())*1e6
-                # Every eligible triangle touching this core has equivalent edge <= 2*h.
-                lower_bounds[name] = math.ceil(area/(np.sqrt(3)/4*(2*fine)**2))
-                counts[name] = 4*lower_bounds[name]+1000
-                batch.append((name,(3000,fine,upper,head)))
-            upper_batches.append(batch)
-        optional = [[(n,counts[n],hours) for n,_ in batch] for batch in upper_batches]
+        size = int(os.environ.get("DE_POPULATION",4 if smoke else 20))
+        generations = int(os.environ.get("DE_GENERATIONS",1 if smoke else 10))
+        patience = int(os.environ.get("DE_PATIENCE",4))
+        seed = int(os.environ.get("DE_SEED",20261207))
+        if size<4 or generations<1 or patience<1 or seed<0:
+            raise ValueError("Invalid DE_POPULATION, DE_GENERATIONS, DE_PATIENCE or DE_SEED")
+        settings = dict(size=size,generations=generations,patience=patience,seed=seed)
+        def forecast_wave(g):
+            return [(f"forecast-{g}-{i}",2000,hours) for i in range(size)]
+        control = "forcing-aligned"
+        initial_plan = [(control,1200,hours)]
+        future = [forecast_wave(g) for g in range(generations+1)]
         log.emit("experiment_plan",catchment="synthetic",mode=mode,workers=log.workers,days=days,
-                 coarsening_trials=len(trials),additional_upper_trials=len(lower_bounds),
+                 optimizer="NumPy DE/rand/1/bin",**settings,
                  convergence_thresholds=CONVERGENCE,selection_thresholds=LIMITS)
-    reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,planned,optional)
-    ranked,screened = [],[]
+    reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,initial_plan,future)
+    log.plan([initial_plan],[initial_plan,*future])
+    control_q,_,_ = simulate(out/control,(1000,1000,0,"aligned"),basin,weather,ids,driver,log.trial(control,1200,hours))
+    check_reference(control_q,stations)
+    log.emit("archive_control_passed")
+    scored, screened, cache, history = [], [], {}, []
+    ref_cells = reference_info["cells"]
 
-    def score(name,spec):
+    def score(name,spec,estimate,generation):
+        coarse,fine,upper,head = spec
+        child = log.trial(name,estimate,hours)
+        child.emit("coarsening_trial",generation=generation,coarse_m=coarse,fine_m=fine,upper_fraction=upper,headwaters=head)
         case = out/name
-        child = log.trial(name,counts.get(name,2148),hours)
-        child.emit("coarsening_trial",reference=reference_info["mesh"])
         current,cells,grading = simulate(case,spec,basin,weather,ids,driver,child)
-        if name == "forcing-aligned":
-            check_reference(current,stations)
         result = metrics(reference,current,stations)
         write_rows(case/"gauge_metrics.csv",result)
-        row = dict(mesh=name,cells=cells,feasible=cells < reference_info["cells"] and
-                   grading["over_limit"]==0 and grading.get("core_size_passed",True) and all(m["feasible"] for m in result),
-                   max_neighbour_ratio=grading["max_neighbour_ratio"],edges_over_limit=grading["over_limit"],
-                   **{key:max(m[key] for m in result) for key in LIMITS})
+        worst = {key:max(m[key] for m in result) for key in LIMITS}
+        violation = max(0.,(cells+1)/ref_cells-1, grading["max_neighbour_ratio"]/grading["ratio_limit"]-1-1e-10,
+                        grading["core_max_equivalent_edge_m"]/(2*fine)-1,
+                        *(worst[key]/limit-1 for key,limit in LIMITS.items()))
+        feasible = (cells<ref_cells and grading["over_limit"]==0 and grading["core_size_passed"]
+                    and all(m["feasible"] for m in result))
+        row = dict(mesh=name,generation=generation,coarse_m=coarse,fine_m=fine,upper_fraction=upper,headwaters=head,
+                   cells=cells,feasible=feasible,max_neighbour_ratio=grading["max_neighbour_ratio"],
+                   edges_over_limit=grading["over_limit"],violation=violation,**worst)
         child.emit("candidate_scored",result=row,gauges=result)
-        return row
+        rank = (0,cells,worst["hourly_max_pct"]) if feasible else (1,violation,cells)
+        return row,rank
 
-    batches = [trials,*upper_batches]
-    with ThreadPoolExecutor(max_workers=log.workers) as pool:
-        for index,batch in enumerate(batches):
-            incumbent = min([reference_info["cells"],*[r["cells"] for r in ranked if r["feasible"]]])
-            jobs = []
-            for name,spec in batch:
-                if lower_bounds.get(name,0) > incumbent:
-                    row = dict(mesh=name,minimum_cells=lower_bounds[name],best_accepted_cells=incumbent)
-                    screened.append(row)
-                    log.emit("upper_design_screened",**row)
-                    write_rows(out/"screened.csv",screened)
-                else:
-                    jobs.append((name,spec))
-            wave = [(n,counts.get(n,2148),hours) for n,_ in jobs]
-            later = [[(n,counts[n],hours) for n,_ in group if lower_bounds[n]<=incumbent]
-                     for group in batches[index+1:]]
-            log.plan([wave],[wave,*[group for group in later if group]])
-            futures = [pool.submit(score,n,spec) for n,spec in jobs]
-            for future in as_completed(futures):
-                ranked.append(future.result())
-                write_rows(out/"candidates.csv",sorted(ranked,key=lambda r:r["mesh"]))
-    feasible = sorted((r for r in ranked if r["feasible"]),key=lambda r:(r["cells"],r["hourly_max_pct"],r["mesh"]))
-    best = feasible[0] if feasible else dict(mesh=reference_info["mesh"],cells=reference_info["cells"])
-    graded = next((r for r in feasible if r["mesh"].startswith(("graded-","upper-"))),None)
+    def evaluate(population,generation):
+        specs = [mesh_spec(vector) for vector in population]
+        incumbent = min([ref_cells,*[r["cells"] for r in scored if r["feasible"]]])
+        jobs = []
+        for spec in dict.fromkeys(specs):
+            if spec in cache:
+                continue
+            coarse,fine,upper,head = spec
+            name = f"de-{generation:02d}-{len(cache)+len(jobs)+1:04d}"
+            core_area = int(basin.fine_core(upper,head).sum())*1e6
+            bound = math.ceil(core_area/(np.sqrt(3)/4*(2*fine)**2))
+            if bound > incumbent:
+                row = dict(mesh=name,generation=generation,coarse_m=coarse,fine_m=fine,upper_fraction=upper,
+                           headwaters=head,minimum_cells=bound,best_accepted_cells=incumbent)
+                cache[spec] = (2,bound,0)
+                screened.append(row)
+                log.emit("design_screened",**row)
+                write_rows(out/"screened.csv",screened)
+            else:
+                jobs.append((name,spec,4*bound+1000,generation))
+        wave = [(n,count,hours) for n,_,count,_ in jobs]
+        log.plan([wave],[wave,*future[generation+1:]])
+        with ThreadPoolExecutor(max_workers=log.workers) as pool:
+            tasks = {pool.submit(score,*args):args[1] for args in jobs}
+            for task in as_completed(tasks):
+                row,rank = task.result()
+                cache[tasks[task]] = rank
+                scored.append(row)
+                write_rows(out/"candidates.csv",sorted(scored,key=lambda r:r["mesh"]))
+        return [cache[spec] for spec in specs]
+
+    def record(generation,rank,stalled):
+        feasible = [row for row in scored if row["feasible"]]
+        winner = min(feasible,key=lambda r:(r["cells"],r["hourly_max_pct"],r["mesh"])) if feasible else None
+        row = dict(generation=generation,simulations=len(scored),screened=len(screened),
+                   best_mesh=winner["mesh"] if winner else "",best_cells=winner["cells"] if winner else None,
+                   stagnant_generations=stalled)
+        history.append(row)
+        write_rows(out/"de_history.csv",history)
+        log.emit("de_generation_completed",**row)
+
+    final_generation,stop = evolve(evaluate,record,**settings)
+    feasible = sorted((r for r in scored if r["feasible"]),key=lambda r:(r["cells"],r["hourly_max_pct"],r["mesh"]))
+    graded = feasible[0] if feasible else None
+    best = graded or dict(mesh=reference_info["mesh"],cells=ref_cells)
     case = out/best["mesh"]
     plot_best(case,reference,profile_matrix(case/"channel/closure_profiles.csv",ids,hours),stations,out,"selected")
-    if graded and graded != best:
-        graded_case = out/graded["mesh"]
-        plot_best(graded_case,reference,profile_matrix(graded_case/"channel/closure_profiles.csv",ids,hours),
-                  stations,out,"best_zoned")
     summary = dict(mode=mode,days=days,reference=reference_info,fixed_channel_reaches=len(basin.xy),
-                   candidates=len(ranked),screened=len(screened),workers=log.workers,limits=LIMITS,best_tested=best,best_zoned=graded)
+                   optimizer="NumPy DE/rand/1/bin",de_settings=settings,final_generation=final_generation,
+                   stop_reason=stop,candidates=len(scored),screened=len(screened),workers=log.workers,limits=LIMITS,best_tested=best,best_zoned=graded)
     (out/"selection.json").write_text(json.dumps(summary,indent=2)+"\n")
     log.emit("completed",selection=summary,eta_remaining_s=0,eta_earliest_s=0,eta_long_scenario_s=0)
     print(json.dumps(summary,indent=2),flush=True)

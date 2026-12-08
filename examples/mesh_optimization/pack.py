@@ -9,7 +9,7 @@ def pack(target):
     root = here.parents[1]
     base = here.parent/"sumava_pear_fine"
     files = [root/"makefile", *sorted((root/"src").glob("*.f90")),
-             *[here/name for name in ("optimize.py","evolution.py","geometry.py","progress.py","mesh_experiment.f90")],
+             *[here/name for name in ("optimize.py","evolution.py","geometry.py","landscape.py","progress.py","mesh_experiment.f90")],
              base/"stations.csv", base/"server-results-20261204/verified/analysis/station_hourly.csv",
              *[base/"drutes"/name for name in ("mesh.msh","network.csv","weather.csv")],
              *sorted((base/"drutes/drutes.conf").glob("*.conf"))]

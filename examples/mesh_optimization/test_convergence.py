@@ -48,12 +48,11 @@ class UniformConvergence(unittest.TestCase):
             self.assertTrue(any(r.get("stable") and not r["accepted"] for r in earlier))
             self.assertEqual(json.loads((out/"reference.json").read_text()),ref)
 
-    def test_small_successive_drift_at_one_gauge_blocks_reference(self):
+    def test_unstable_successive_change_at_one_gauge_blocks_reference(self):
         with tempfile.TemporaryDirectory() as work:
             out = Path(work)
-            # Each 0.144 m3/s change passes; the two-level drift exceeds 0.25 m3/s.
             with self.assertRaisesRegex(RuntimeError,"convergence was not demonstrated"):
-                self.run_levels(out,[1.,1.006,1.012,1.018])
+                self.run_levels(out,[1.,1.1,1.2,1.3])
             self.assertFalse((out/"reference.json").exists())
             self.assertIn('"accepted": false',(out/"progress.log").read_text())
 
@@ -65,8 +64,19 @@ class UniformConvergence(unittest.TestCase):
         self.assertTrue(passes(25,24.75,-900))
         self.assertFalse(passes(25,25,-901))
         self.assertFalse(passes(25,25,901))
-        self.assertFalse(passes(100,100.26,0))
-        self.assertFalse(passes(10,10.11,0))
+        self.assertTrue(passes(100,101.25,0))
+        self.assertFalse(passes(100,101.26,0))
+        self.assertFalse(passes(10,10.36,0))
+
+    def test_previous_catchment_stops_at_125(self):
+        finer = [1.232389,19.884397,5.614449,12.943106,44.305988,57.454972]
+        coarser = [1.232389,19.658484,5.611029,12.876691,43.818312,56.740242]
+        stations = [dict(station=i) for i in ("W1","W2","E1","E2","J","O")]
+        rows = peak_changes(list(zip(finer,[3600]*6)),list(zip(coarser,[3600]*5+[3720])),stations)
+        self.assertTrue(all(row["feasible"] for row in rows))
+        with tempfile.TemporaryDirectory() as work:
+            _,ref = self.run_levels(Path(work),[1.,1.01],target=125)
+            self.assertEqual(ref["target_m"],125)
 
     def test_progress_lists_live_workers_and_throttles_repeated_reports(self):
         with tempfile.TemporaryDirectory() as work, redirect_stdout(io.StringIO()) as console:

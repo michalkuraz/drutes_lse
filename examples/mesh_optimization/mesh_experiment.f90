@@ -6,6 +6,7 @@ program mesh_experiment
   use tools, only: compute_areas, compute_avgalt, compute_element_slopes
   use model_config, only: run_configuration, read_run_config, profile_elements, discharge_only
   use material_config, only: init_materials
+  use globals, only: materials, material_region, element_material_index
   use solver, only: update_storage_odes
   use routing, only: read_routing_config, init_flow_topology, route_mrm, routing_storage_volume, profile_peaks
   use printtools, only: start_run_log, finish_run_log
@@ -51,6 +52,7 @@ contains
     call report_activity('computing slopes and materials')
     call compute_element_slopes()
     call init_materials(config%material_file)
+    call read_landscape_parameters()
     call report_activity('loading weather and initializing hydrology')
     call init_hydro(.false., 0_ikind, config%meteo_file)
     call report_activity('solving hourly land runoff')
@@ -132,6 +134,42 @@ contains
     end if
 
   end subroutine
+
+  subroutine read_landscape_parameters()
+
+    type(material_region) :: base
+    integer(kind=ikind) :: unit, nmaterials, ncells, i
+    real(kind=rkind), dimension(4) :: fields
+    logical :: exists
+
+    inquire(file='land_parameters.bin', exist=exists)
+    if (.not. exists) return
+    open(newunit=unit, file='land_parameters.bin', status='old', access='stream', form='unformatted')
+    read(unit) nmaterials, ncells
+    if (ncells /= elements%kolik .or. nmaterials < 1 .or. nmaterials > ncells) error stop 'Invalid landscape dimensions'
+    base = materials(1)
+    ! A dry fast reservoir avoids a mesh-dependent release before the first storm.
+    base%params%initial_upper = 0.0_rkind
+    deallocate(materials)
+    allocate(materials(nmaterials))
+    do i = 1, nmaterials
+      read(unit) fields
+      if (.not. all(ieee_is_finite(fields)) .or. minval(fields) < 0 .or. &
+          max(fields(1),fields(3)) > 1) error stop 'Invalid landscape parameters'
+      materials(i) = base
+      associate(p => materials(i)%params)
+        p%sealed = fields(1)
+        p%canopy_capacity = fields(2)
+        p%fast_rate = fields(3)
+        p%fast_threshold = fields(4)
+      end associate
+    end do
+    read(unit) element_material_index
+    close(unit)
+    if (minval(element_material_index) < 1 .or. maxval(element_material_index) > nmaterials) &
+      error stop 'Invalid landscape material index'
+
+  end subroutine read_landscape_parameters
 
   subroutine report_activity(activity)
 

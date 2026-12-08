@@ -4,8 +4,8 @@ import numpy as np
 
 def mesh_spec(vector):
     outer, inner, extent, catchment = vector
-    coarse = round(1000 + 5000*outer)
-    fine = 15.625 * (min(1500,0.8*coarse)/15.625)**inner
+    coarse = round(250 + 1000*outer)
+    fine = 25 * (min(250,0.8*coarse)/25)**inner
     head = ("none","W1","E1","both")[min(3,int(4*catchment))]
     tiles = max(int(head=="none"), round(240*extent))
     return coarse, round(fine*8)/8, tiles/600, head
@@ -17,7 +17,8 @@ def evolve(evaluate, record, *, size, generations, patience, seed):
     rng = np.random.default_rng(seed)
     population = np.column_stack([(rng.permutation(size)+rng.random(size))/size for _ in range(4)])
     population[0] = [1,1,0,0]  # Establish a cheap feasible incumbent when possible.
-    population[1] = [.4,np.log(750/15.625)/np.log(1500/15.625),.625,.9]
+    population[1] = [.25,np.log(2)/np.log(10),0,.9]  # 500 m lowland, 50 m in both headwaters
+    population[2] = [.25,np.log(5)/np.log(10),0,.9]  # paired 125 m headwater comparison
     evaluate(population[:1],0)
     scores = list(evaluate(population,0))
     best = min(scores)

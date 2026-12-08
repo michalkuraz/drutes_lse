@@ -1,8 +1,26 @@
 #!/bin/sh
 set -eu
 
-# The optional smoke mode uses three days and a shorter coarsening search.
+# Smoke mode includes the first major rain event and a short coarsening search.
 mode=${1:-full}
+if [ "$mode" = start ]; then
+    script=$(realpath "$0")
+    job=$(mktemp -d "$PWD/graded-job-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")
+    # Redirect all three descriptors before returning from SSH.
+    nohup sh -c '
+        job=$1
+        printf "%s\n" "$$" > "$job/pid"
+        echo running > "$job/status"
+        RUN_DIR="$job/run" sh "$2" full
+        code=$?
+        printf "exit_code=%s\n" "$code" > "$job/status.new"
+        mv "$job/status.new" "$job/status"
+        exit "$code"
+    ' sh "$job" "$script" </dev/null >"$job/console.log" 2>&1 &
+    echo "Job directory: $job"
+    echo "Console: $job/console.log"
+    exit 0
+fi
 case "$mode" in full|smoke) ;; *) echo "Usage: sh initialize.sh [full|smoke]" >&2; exit 2 ;; esac
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -d "$script_dir/src" ]; then root=$script_dir; else root=$(cd "$script_dir/../.." && pwd); fi

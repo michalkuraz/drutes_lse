@@ -225,8 +225,12 @@ def write_geometry(basin, case, spec, parent=None):
             break
         for centre, target in zip(centres, smaller_h):
             h = np.minimum(h, .85*target + DISTANCE_SLOPE*np.linalg.norm(field_xy-centre,axis=1))
+    if not aligned and hasattr(basin,"landscape"):
+        grading.update(basin.landscape.transfer(xyz[:,:2],tri,case))
+        xyz[:,2] = basin.landscape.elevation(xyz[:,:2])
+    else:
+        xyz[:,2] = basin.elevations(xyz[:,:2])
     (case/"grading.json").write_text(json.dumps(grading,indent=2)+"\n")
-    xyz[:,2] = basin.elevations(xyz[:,:2])
     with (case/"mesh.msh").open("w") as out:
         print("$MeshFormat\n2.2 0 8\n$EndMeshFormat\n$Nodes", len(xyz), sep="\n", file=out)
         for i,(x,y,z) in enumerate(xyz,1):

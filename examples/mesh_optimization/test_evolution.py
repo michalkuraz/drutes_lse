@@ -27,7 +27,7 @@ class DifferentialEvolution(unittest.TestCase):
             self.assertEqual(stop,expected)
 
     def test_extreme_targets(self):
-        self.assertEqual(mesh_spec(np.array([1.,0.,0.,1.])),(6000,15.625,0,"both"))
+        self.assertEqual(mesh_spec(np.array([1.,0.,0.,1.])),(1250,25.,0,"both"))
         coarse,fine,upper,head = mesh_spec(np.array([0.,1.,0.,0.]))
         self.assertLess(fine,coarse)
         self.assertGreater(upper,0)

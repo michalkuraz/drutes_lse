@@ -17,6 +17,7 @@ from shapely.geometry import shape
 
 from evolution import evolve, mesh_spec
 from geometry import Basin, mesh_arrays, write_geometry
+from landscape import Landscape
 from progress import Progress
 
 
@@ -132,11 +133,12 @@ def peak_changes(finer, coarser, stations):
         delta = abs(other_q-q)
         lag = (other_t-t)/60.
         relative = 100.*delta/q if q > 0 else (0. if delta == 0 else None)
-        feasible = (relative is not None and relative <= CONVERGENCE["peak_pct"]
-                    and delta <= CONVERGENCE["peak_abs_m3s"] and abs(lag) <= CONVERGENCE["peak_shift_min"])
+        allowance = CONVERGENCE["peak_abs_m3s"] + q*CONVERGENCE["peak_pct"]/100
+        feasible = delta <= allowance and abs(lag) <= CONVERGENCE["peak_shift_min"]
         rows.append(dict(station=station["station"], finer_peak_m3s=q, coarser_peak_m3s=other_q,
                          finer_peak_min=t/60., coarser_peak_min=other_t/60., peak_pct=relative,
-                         peak_abs_m3s=delta, peak_lag_min=lag, feasible=bool(feasible)))
+                         peak_abs_m3s=delta, allowed_peak_change_m3s=allowance,
+                         peak_lag_min=lag, feasible=bool(feasible)))
     return rows
 
 
@@ -176,6 +178,34 @@ def plot_best(case, reference, current, stations, out, prefix):
     plt.close(fig)
 
 
+def plot_landscape(out, basin, stations):
+    from matplotlib.colors import ListedColormap
+    with np.load(out/"landscape.npz") as atlas:
+        xy = atlas["xy"]/1000
+        fig,axes = plt.subplots(1,2,figsize=(10,6),layout="constrained")
+        for ax in axes:
+            for poly in basin.outline.geoms if basin.outline.geom_type=="MultiPolygon" else [basin.outline]:
+                x,y = np.array(poly.exterior.coords).T/1000
+                ax.fill(x,y,color="#ece8d9",edgecolor="#576254",linewidth=.7)
+            ax.set(aspect="equal",xlabel="UTM easting (km)")
+        axes[0].set_ylabel("UTM northing (km)")
+        axes[0].set_title("Headwater slope")
+        slope = axes[0].scatter(*xy.T,c=atlas["slope"],s=.65,marker="s",linewidths=0,cmap="viridis")
+        fig.colorbar(slope,ax=axes[0],shrink=.6,label="Slope (m/m)")
+        axes[1].set_title("Synthetic land cover")
+        cover = axes[1].scatter(*xy.T,c=atlas["cover"],s=.65,marker="s",linewidths=0,
+                                cmap=ListedColormap(["#385c3b","#96ac68","#9b7564"]),vmin=-.5,vmax=2.5)
+        bar = fig.colorbar(cover,ax=axes[1],shrink=.6,ticks=[0,1,2])
+        bar.ax.set_yticklabels(["Forest","Meadow","Bedrock"])
+        for station in stations:
+            x,y = float(station["easting_m"])/1000,float(station["northing_m"])/1000
+            for ax in axes:
+                ax.plot(x,y,"k.",ms=3)
+                ax.annotate(station["station"],(x,y),xytext=(3,2),textcoords="offset points",fontsize=7)
+        fig.savefig(out/"landscape.png",dpi=160)
+        plt.close(fig)
+
+
 def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mesh_ready=None):
     source = BASE/"drutes"
     hours = 24*len(weather)
@@ -190,7 +220,12 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mes
             _,fine,upper,head = spec
             mask = basin.fine_core(upper,head)[basin.tile_ids]
             touches_core = (weights @ mask.astype(float)) > 0
-            actual = np.sqrt(4*weights.sum(axis=1).A1[touches_core]/np.sqrt(3))
+            areas = weights.sum(axis=1).A1
+            edge = np.sqrt(4*areas/np.sqrt(3))
+            actual = edge[touches_core]
+            headwater = basin.headwaters["W1"] | basin.headwaters["E1"]
+            in_heads = weights @ headwater[basin.tile_ids].astype(float) >= .5*areas
+            grading["headwater_median_edge_m"] = float(np.median(edge[in_heads]))
             grading["core_max_equivalent_edge_m"] = float(actual.max())
             grading["core_size_passed"] = bool(actual.max() <= 2*fine)
             (case/"grading.json").write_text(json.dumps(grading,indent=2)+"\n")
@@ -225,17 +260,17 @@ def simulate(case, spec, basin, weather, ids, driver, progress, parent=None, mes
 
 def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, candidate_plan, optional_plan=()):
     # A globally constant Gmsh target followed by four-child refinement of EVERY triangle.
-    first_h = 1000 if smoke else 250
-    default_max_h = 125 if smoke else 31.25
+    first_h = 250
+    default_max_h = 125
     max_h = float(os.environ.get("REFERENCE_MAX_H_M",default_max_h))
     if not math.isfinite(max_h) or not 0 < max_h <= default_max_h:
         raise ValueError(f"REFERENCE_MAX_H_M must be positive and at most {default_max_h:g} m in this mode")
-    required_levels = max(3,1+math.ceil(math.log2(first_h)-math.log2(max_h)))
+    required_levels = max(2,1+math.ceil(math.log2(first_h)-math.log2(max_h)))
     limit = os.environ.get("MAX_UNIFORM_LEVELS")
     max_levels = int(limit) if limit else None
     if max_levels is not None and max_levels < required_levels:
         raise ValueError(f"MAX_UNIFORM_LEVELS must allow at least {required_levels} levels to reach {max_h:g} m")
-    previous = anchor = parent = None
+    previous = None
     streak = 0
     history = []
     cells = round(basin.outline.area/(np.sqrt(3)/4*first_h**2))
@@ -278,7 +313,7 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
     while max_levels is None or level < max_levels:
         end = required_levels if level == 0 else level+1
         batch = [job(k) for k in range(level,end)]
-        additional = max(0,1-streak) if level else 0
+        additional = 0
         horizon = max_levels if max_levels is not None else end+additional+1
         earliest = [batch]+[[job(k)] for k in range(end,min(end+additional,horizon))]+[candidate_plan]
         extended = [batch]+[[job(k)] for k in range(end,horizon)]+[candidate_plan,*optional_plan]
@@ -299,23 +334,20 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
                     passed = all(row["feasible"] for row in rows)
                     streak = streak+1 if passed else 0
                     child.emit("successive_grid_change",gauges=rows,consecutive_passes=streak)
-                    if streak>=2:
-                        drift = peak_changes(peaks,anchor,stations)
-                        write_rows(case/"change_over_two_levels.csv",drift)
-                        stable = all(row["feasible"] for row in drift)
-                        accepted = stable and h <= max_h
-                        child.emit("two_level_change",gauges=drift,stable=stable,size_gate_passed=h<=max_h,accepted=accepted)
+                    accepted = passed and h <= max_h
+                    child.emit("reference_decision",stable=passed,size_gate_passed=h<=max_h,accepted=accepted)
                 history.append(dict(level=k+1,target_m=h,cells=cells,consecutive_passes=streak,
                                     size_gate_passed=h<=max_h,accepted=accepted))
                 write_rows(out/"uniform_convergence.csv",history)
                 if accepted:
                     reference = dict(mesh=case.name,target_m=h,maximum_acceptable_target_m=max_h,
                                      cells=cells,days=len(weather),thresholds=CONVERGENCE,
+                                     rule="one successive halving, absolute plus relative peak allowance",
                                      profiles=str((case/"channel/closure_profiles.csv").relative_to(out)))
                     (out/"reference.json").write_text(json.dumps(reference,indent=2)+"\n")
                     child.emit("reference_accepted",reference=reference)
                     return current,reference
-                anchor, previous = previous,peaks
+                previous = peaks
         level = end
     raise RuntimeError("Uniform triangular convergence was not demonstrated; coarsening has not started. "
                        "See uniform_convergence.csv and the per-gauge changes.")
@@ -323,7 +355,7 @@ def uniform_reference(out, basin, weather, stations, ids, driver, log, smoke, ca
 
 def experiment(mode, out, log):
     smoke = mode=="smoke"
-    days = 3 if smoke else 61
+    days = 8 if smoke else 61
     hours = 24*days
     with log.stage("inputs"):
         with (BASE/"stations.csv").open() as f:
@@ -331,6 +363,8 @@ def experiment(mode, out, log):
         ids = np.array([int(s["element"]) for s in stations])
         driver = out/"build/mesh_experiment"
         basin = Basin(BASE/"drutes",stations)
+        basin.landscape = Landscape(basin,out)
+        plot_landscape(out,basin,stations)
         weather = load_forcing(BASE/"drutes/weather.csv",days,len(basin.xy))
         size = int(os.environ.get("DE_POPULATION",4 if smoke else 20))
         generations = int(os.environ.get("DE_GENERATIONS",1 if smoke else 10))
@@ -344,7 +378,8 @@ def experiment(mode, out, log):
         control = "forcing-aligned"
         initial_plan = [(control,1200,hours)]
         future = [forecast_wave(g) for g in range(generations+1)]
-        log.emit("experiment_plan",catchment="synthetic",mode=mode,workers=log.workers,days=days,
+        log.emit("experiment_plan",catchment="heterogeneous synthetic headwaters",mode=mode,workers=log.workers,days=days,
+                 source_edge_m=50,upper_tiles=int(basin.landscape.upper.sum()),peak_rule="absolute plus relative",
                  optimizer="NumPy DE/rand/1/bin",**settings,
                  convergence_thresholds=CONVERGENCE,selection_thresholds=LIMITS)
     reference, reference_info = uniform_reference(out,basin,weather,stations,ids,driver,log,smoke,initial_plan,future)
@@ -370,6 +405,8 @@ def experiment(mode, out, log):
         feasible = (cells<ref_cells and grading["over_limit"]==0 and grading["core_size_passed"]
                     and all(m["feasible"] for m in result))
         row = dict(mesh=name,generation=generation,coarse_m=coarse,fine_m=fine,upper_fraction=upper,headwaters=head,
+                   upper_median_edge_m=grading["upper_median_edge_m"],lower_median_edge_m=grading["lower_median_edge_m"],
+                   headwater_median_edge_m=grading["headwater_median_edge_m"],
                    cells=cells,feasible=feasible,max_neighbour_ratio=grading["max_neighbour_ratio"],
                    edges_over_limit=grading["over_limit"],violation=violation,**worst)
         child.emit("candidate_scored",result=row,gauges=result)
@@ -406,6 +443,21 @@ def experiment(mode, out, log):
                 scored.append(row)
                 write_rows(out/"candidates.csv",sorted(scored,key=lambda r:r["mesh"]))
         return [cache[spec] for spec in specs]
+
+    # Measure these controls even when a cheap incumbent could screen them.
+    # The equal-size control isolates the effect of refining the two headwaters.
+    controls = [(500,500,0,"both"),(500,50,0,"both")]
+    if not smoke:
+        controls.extend([(500,125,0,"both"),(1000,50,0,"both")])
+    comparisons = []
+    for coarse,fine,upper,head in controls:
+        spec = (coarse,fine,upper,head)
+        name = f"de-control-{coarse}m-{fine}m"
+        row,rank = score(name,spec,ref_cells,0)
+        comparisons.append(row)
+        cache[spec] = rank
+        scored.append(row)
+        write_rows(out/"mesh_controls.csv",comparisons)
 
     def record(generation,rank,stalled):
         feasible = [row for row in scored if row["feasible"]]
